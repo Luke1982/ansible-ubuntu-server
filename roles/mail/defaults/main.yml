@@ -16,6 +16,12 @@ dovecot_version: "{{ dovecot_versions[ansible_distribution_version] }}"
 # How much mail an account may hold. One account that needs more gets its own in the database, which wins
 # over this: mailctl address quota ADDRESS 90G.
 dovecot_quota_default: 25G
+
+# How much address space one IMAP session may use (service imap, vsz_limit).
+# Dovecot's own default is 256M, which the bigger mailboxes on these servers run
+# out of: over eleven thousand sessions were killed for it in one log. Full-text
+# search and messages with large attachments are what need the room.
+dovecot_imap_vsz_limit: 1G
 # Who the warning at 85% and 95% of that comes from, and the name in front of the address.
 mail_quota_warn_from: "{{ mail_queue_warn_to }}"
 mail_quota_warn_name: Major Label

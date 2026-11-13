@@ -22,6 +22,15 @@ service indexer-worker {
   process_limit = 2
   vsz_limit = 2G
 }
+# One process per connected mail program, and Dovecot's own 256M is not enough on
+# this server: searching a big mailbox, or a message with a large attachment in it,
+# needs more, and the session is then killed in the middle of what it was doing --
+# "Out of memory (service imap { vsz_limit=256 MB })" in the mail log, and the mail
+# program only sees its connection drop. It counts address space, not memory really
+# in use, so a higher number costs nothing until a session needs it.
+service imap {
+  vsz_limit = {{ dovecot_imap_vsz_limit }}
+}
 # IMAP processes run as vmail and record login times through the dict socket.
 service dict {
   unix_listener dict {
