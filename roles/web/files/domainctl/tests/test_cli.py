@@ -583,3 +583,71 @@ def test_delete_takes_the_virtual_host_of_a_site_that_has_one(server, monkeypatc
     assert result.exit_code == 0, result.output
     assert sites.list_sites(server) == []
     assert openlitespeed.virtual_hosts(sites.read(server)) == {}
+
+
+# TransIP logins: one per account a domain can be in.
+
+KEY = "-----BEGIN PRIVATE KEY-----\nMIIBVAIBADANBgkqhkiG9w0BAQEFAASCAT4wggE6AgEAAkEA\n-----END PRIVATE KEY-----\n"
+
+
+@pytest.fixture
+def logins(server, tmp_path, monkeypatch):
+    """Two TransIP logins saved in a temporary place, with TransIP accepting every key."""
+    import os
+    from pathlib import Path
+
+    from serverctl import transip
+
+    directory = tmp_path / "transip"
+    path = Path(os.environ["DOMAINCTL_CONFIG"])
+    settings = json.loads(path.read_text())
+    settings.update(transip_settings=str(directory / "transip.json"), transip_key=str(directory / "transip.key"))
+    path.write_text(json.dumps(settings))
+    monkeypatch.setattr(system, "run", lambda *args, **kwargs: "")
+    monkeypatch.setattr(transip, "_accepted", lambda credentials, access, send: credentials)
+    access = transip.Access(directory / "transip.json", directory / "transip.key", server.hostname, "domainctl")
+    for login in ("main", "customer"):
+        transip.save_credentials(access, login, KEY)
+    return access
+
+
+def test_the_logins_are_listed_with_what_transip_says_of_each(logins, monkeypatch):
+    from serverctl import transip
+
+    def check(client):
+        if client.login == "customer":
+            raise transip.LoginRefused("TransIP refused to log in as customer: Signature invalid")
+
+    monkeypatch.setattr(transip.Client, "check", check)
+
+    result = run("dns", "accounts")
+
+    assert result.exit_code == 0, result.output
+    assert "main" in result.output and "accepts it" in result.output
+    assert "Signature invalid" in result.output
+
+
+def test_another_accounts_login_is_added_next_to_the_first(logins):
+    from serverctl import transip
+
+    result = CliRunner().invoke(cli.app, ["dns", "credentials", "--login", "shop", "--key-stdin"], input=KEY)
+
+    assert result.exit_code == 0, result.output
+    assert "domains in the account shop" in result.output
+    assert [account.login for account in transip.saved_accounts(logins)] == ["main", "customer", "shop"]
+
+
+def test_a_login_is_forgotten(logins):
+    from serverctl import transip
+
+    result = run("dns", "forget", "customer", "--yes")
+
+    assert result.exit_code == 0, result.output
+    assert [account.login for account in transip.saved_accounts(logins)] == ["main"]
+
+
+def test_a_login_that_is_not_there_is_not_forgotten(logins):
+    result = run("dns", "forget", "nobody", "--yes")
+
+    assert result.exit_code != 0
+    assert "no TransIP login nobody" in result.output

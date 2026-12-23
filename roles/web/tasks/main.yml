@@ -99,6 +99,9 @@
 - include_tasks: setup-pisignage.yml
   when: web_pisignage | bool
 
+- include_tasks: setup-nextcloud.yml
+  when: web_nextcloud | bool
+
 - name: Install move-wordpress, which copies a WordPress site and its database to another server
   copy:
     src: move-wordpress.sh

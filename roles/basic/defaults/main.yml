@@ -15,3 +15,13 @@ nas_backup_key: ""
 # inventory file in private/; localhost is always let off, with or without this.
 # Everything here is let off by every jail, so keep it to addresses you own.
 fail2ban_ignore_ips: []
+
+# --- Zabbix --------------------------------------------------------------------
+# The Zabbix server (or proxy) that watches this server: its address, or several separated by commas. Set it in
+# the server's inventory file in private/; without it, the agent is not installed and no port is opened. The
+# agent comes from Ubuntu's own packages (Zabbix agent 2, 7.0 LTS on Ubuntu 26.04), which a Zabbix server of
+# the same version or newer can read.
+zabbix_server: ""
+# The name the host has in Zabbix: the frontend's "Host name" has to be exactly this, or the active checks the
+# agent sends are thrown away.
+zabbix_hostname: "{{ hostname }}"

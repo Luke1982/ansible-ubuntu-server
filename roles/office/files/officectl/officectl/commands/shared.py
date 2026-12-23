@@ -100,15 +100,14 @@ def point_here(session: Session, name: str, no_dns: bool, yes: bool) -> NameChec
         return dnsnames.wait_until_resolving(session.resolver, name, session.server_ips)
 
 
-def transip_client(session: Session) -> transip.Client:
-    """The TransIP login this server already has. officectl doesn't ask for one: domainctl and mailctl share
-    the same two files, and one place to enter them is enough."""
-    access = session.config.transip_access()
-    saved = transip.saved_credentials(access)
-    if not saved:
+def transip_client(session: Session) -> transip.Accounts:
+    """The TransIP logins this server already has, one per account, used as one. officectl doesn't ask for one:
+    domainctl and mailctl share the same files, and one place to enter them is enough."""
+    found = transip.accounts(session.config.transip_access(), read_only=False)
+    if not found:
         raise CtlError("There is no TransIP login and key on this server yet.",
                        hint="Enter them once with: domainctl dns credentials")
-    return transip.Client(saved, access=access, read_only=False)
+    return found
 
 
 def addresses(session: Session) -> str:

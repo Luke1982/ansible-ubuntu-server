@@ -1,0 +1,48 @@
+---
+# Zabbix's web interface as a site in OpenLiteSpeed: its own settings, and the site in OpenLiteSpeed's config.
+# Included twice by main.yml: once before certbot, so the site answers Let's Encrypt over HTTP, and again after it
+# got a certificate, which the settings then point at.
+
+- name: Check whether the Zabbix site has a certificate of its own
+  stat:
+    path: "{{ letsencrypt_dir }}/live/{{ zabbix_host }}/fullchain.pem"
+  register: zabbix_live
+
+- name: Create the directory for the site's settings
+  file:
+    path: "{{ ols_root }}/conf/vhosts/{{ zabbix_host }}"
+    state: directory
+    owner: lsadm  # like everything in OpenLiteSpeed's conf directory
+    mode: 0750
+
+- name: Install the site's settings
+  template:
+    src: zabbix-vhconf.conf.j2
+    dest: "{{ ols_root }}/conf/vhosts/{{ zabbix_host }}/vhconf.conf"
+    owner: lsadm
+    mode: 0644
+  vars:
+    zabbix_certificate_live: "{{ letsencrypt_dir + '/live/' + zabbix_host if zabbix_live.stat.exists else '' }}"
+  notify: the zabbix site changed
+
+# The db role's script, which puts a site of its own in OpenLiteSpeed's config: a virtual host and its name on
+# every listener for port 80 and 443. The note keeps it apart from phpMyAdmin's.
+- name: Copy over the script that puts the site in OpenLiteSpeed's config
+  copy:
+    src: roles/db/files/pmasite/pmasite.py
+    dest: /tmp/pmasite.py
+    mode: 0755
+    owner: root
+    group: root
+
+- name: Put the Zabbix site in OpenLiteSpeed's config
+  command: >
+    /tmp/pmasite.py
+    --config {{ ols_root }}/conf/httpd_config.conf
+    --name {{ zabbix_host }}
+    --root {{ zabbix_frontend_root }}/
+    --vhost-config $SERVER_ROOT/conf/vhosts/{{ zabbix_host }}/vhconf.conf
+    --note "Managed by Ansible: Zabbix (zabbix role)"
+  register: zabbix_site
+  changed_when: "'Changed:' in zabbix_site.stdout"
+  notify: the zabbix site changed

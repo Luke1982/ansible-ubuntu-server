@@ -1,0 +1,29 @@
+#!/bin/bash
+# {{ ansible_managed }}
+# Run once, by the zabbix role, right after Zabbix's database was filled. Gives the web interface's Admin a password
+# of its own instead of Zabbix's well-known "zabbix", and gives the host Zabbix comes with, "Zabbix server", this
+# server's name: the name its agent reports under. Only what is still as Zabbix left it is changed.
+set -euo pipefail
+umask 077
+
+password=$(openssl rand -base64 18)
+hash=$(printf '%s\n' "$password" |
+	{{ zabbix_lsphp_dir }}/bin/php -r 'echo password_hash(trim(fgets(STDIN)), PASSWORD_BCRYPT);')
+
+changed=$(mariadb -N {{ zabbix_db_name }} <<SQL
+UPDATE users SET passwd = '$hash'
+ WHERE username = 'Admin' AND passwd = '\$2y\$10\$92nDno4n0Zm7Ej7Jfsz8WukBfgSS/U0QkIuu8WkJPihXBb2A1UrEK';
+SELECT ROW_COUNT();
+UPDATE hosts SET host = '{{ zabbix_hostname | default(hostname) }}', name = '{{ zabbix_hostname | default(hostname) }}'
+ WHERE host = 'Zabbix server';
+SQL
+)
+
+if [ "$changed" = "1" ]; then
+	printf 'https://{{ zabbix_host }}\nuser      Admin\npassword  %s\n' "$password" > {{ zabbix_admin_password_file }}
+	echo "Changed: Admin has a password of its own, in {{ zabbix_admin_password_file }}"
+else
+	printf 'https://{{ zabbix_host }}\nAdmin already had a password other than Zabbix'"'"'s own when this ran.\n' \
+		> {{ zabbix_admin_password_file }}
+	echo "Admin already had a password of its own"
+fi

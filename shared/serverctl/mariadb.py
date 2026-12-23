@@ -9,9 +9,11 @@ another name is only ever given rights or taken off a database, never dropped, b
 several sites logs into all of them with one name.
 """
 
+import subprocess
 from typing import IO
 
 from . import system
+from .errors import CtlError
 
 
 def sql(statements: str) -> str:
@@ -73,3 +75,50 @@ def drop_database(database: str, db_user: str | None = None) -> None:
 def import_dump(database: str, dump: IO[bytes]) -> None:
     """Reads a dump into the database as bytes, so a big one isn't held in memory and nothing in it is re-encoded."""
     system.run_fed("mariadb", database, source=dump)
+
+
+def copy_database(source: str, target: str) -> None:
+    """Copies one database on this server into another, through a dump that is never written to disk. The source
+    is read in one transaction, so what arrives is the database as it was at one moment."""
+    try:
+        dump = subprocess.Popen(["mariadb-dump", "--single-transaction", "--quick", "--hex-blob",
+                                 "--default-character-set=utf8mb4", source],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except FileNotFoundError:
+        raise CtlError("mariadb-dump isn't installed.") from None
+    try:
+        system.run_fed("mariadb", target, source=dump.stdout)
+    finally:
+        dump.stdout.close()
+        problem = dump.stderr.read().decode(errors="replace").strip()
+        status = dump.wait()
+    if status != 0:
+        raise CtlError(f"mariadb-dump {source} failed: {problem or f'exit status {status}'}")
+
+
+def set_password(user: str, password: str) -> None:
+    """Gives the MariaDB user that shares a database's name a new password."""
+    sql(f"ALTER USER {string(user)}@'localhost' IDENTIFIED BY {string(password)};\n")
+
+
+def compressed_tables(database: str) -> list[str]:
+    """The tables of a database that MariaDB keeps with ROW_FORMAT=COMPRESSED, which an old MySQL made and
+    Nextcloud no longer wants: it writes to them slowly, and newer releases refuse to upgrade them."""
+    return [line for line in sql(f"SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = "
+                                 f"{string(database)} AND ROW_FORMAT = 'Compressed';\n").splitlines() if line]
+
+
+def uncompress_table(database: str, table: str) -> None:
+    sql(f"ALTER TABLE {name(database)}.{name(table)} ROW_FORMAT=DYNAMIC;\n")
+
+
+def use_utf8mb4(database: str) -> None:
+    """New tables in the database take every character there is, emoji too. The tables already there are converted
+    by whoever owns them: Nextcloud does its own when it is told it may."""
+    sql(f"ALTER DATABASE {name(database)} CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;\n")
+
+
+def table_exists(database: str, table: str) -> bool:
+    found = sql(f"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = {string(database)} "
+                f"AND TABLE_NAME = {string(table)};\n").split()
+    return bool(found) and found[0] != "0"

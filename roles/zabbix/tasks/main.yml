@@ -1,0 +1,295 @@
+---
+# A Zabbix server and its web interface. See defaults/main.yml for what it needs and where everything is.
+
+- name: Check that OpenLiteSpeed, its PHP and MariaDB are there
+  stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ ols_root }}/conf/httpd_config.conf"
+    - "{{ zabbix_lsphp_dir }}/bin/lsphp"
+    - /run/mysqld/mysqld.sock
+  register: zabbix_needs
+
+- name: Stop when one of them is missing
+  assert:
+    that: item.stat.exists
+    fail_msg: >-
+      {{ item.item }} doesn't exist. Run the web and db roles first: they install OpenLiteSpeed, its PHP and
+      MariaDB.
+    quiet: yes
+  loop: "{{ zabbix_needs.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+# The web interface's PHP pool is sized for the number of OpenLiteSpeed workers, which the web role writes in
+# httpd_config.conf (httpdWorkers).
+- name: Look at OpenLiteSpeed's config
+  slurp:
+    src: "{{ ols_root }}/conf/httpd_config.conf"
+  register: zabbix_ols_config
+
+- name: Read how many workers OpenLiteSpeed runs
+  set_fact:
+    zabbix_ols_workers: >-
+      {{ (zabbix_ols_config.content | b64decode | regex_search('(?m)^httpdWorkers\s+(\d+)', '\1') or ['']) | first }}
+
+- name: Stop when OpenLiteSpeed's config doesn't say
+  assert:
+    that: zabbix_ols_workers | length > 0
+    fail_msg: "{{ ols_root }}/conf/httpd_config.conf has no httpdWorkers line. Run the web role first: it writes it."
+    quiet: yes
+
+# OpenLiteSpeed serves ports 80 and 443 here. Zabbix's web package asks for PHP, and Ubuntu's PHP would bring
+# Apache along as its first choice, which would then try to take those ports. So apt may never install it, and
+# PHP's CGI binary, which starts nothing, is put in first to be the PHP that package asks for.
+- name: Never let apt install Apache
+  copy:
+    dest: /etc/apt/preferences.d/no-apache
+    mode: 0644
+    owner: root
+    group: root
+    content: |
+      # Written by Ansible (roles/zabbix). OpenLiteSpeed serves ports 80 and 443 on this server.
+      Package: apache2 apache2-bin libapache2-mod-php*
+      Pin: release *
+      Pin-Priority: -1
+
+- name: Install PHP's CGI binary, for the PHP the web package asks for
+  apt:
+    pkg:
+      - php-cgi
+    install_recommends: no
+    state: present
+
+- name: Install the Zabbix server and its web interface
+  apt:
+    pkg:
+      - zabbix-server-mysql
+      - zabbix-frontend-php
+    install_recommends: no
+    state: present
+
+# --- The database -----------------------------------------------------------------------------------------------
+
+- name: Make a password for Zabbix's database, the first time
+  shell: "umask 077 && openssl rand -hex 24 > {{ zabbix_db_password_file }}"
+  args:
+    creates: "{{ zabbix_db_password_file }}"
+
+- name: Read the database password
+  slurp:
+    src: "{{ zabbix_db_password_file }}"
+  register: zabbix_db_password_read
+  no_log: true
+
+- name: Remember the database password
+  set_fact:
+    zabbix_db_password: "{{ zabbix_db_password_read.content | b64decode | trim }}"
+  no_log: true
+
+# utf8mb4 with utf8mb4_bin is what Zabbix asks for: it compares names exactly, with case.
+- name: Create Zabbix's database
+  mysql_db:
+    name: "{{ zabbix_db_name }}"
+    encoding: utf8mb4
+    collation: utf8mb4_bin
+    state: present
+    login_unix_socket: /run/mysqld/mysqld.sock
+
+- name: Create Zabbix's database user
+  mysql_user:
+    host: localhost
+    name: "{{ zabbix_db_user }}"
+    password: "{{ zabbix_db_password }}"
+    priv: "{{ zabbix_db_name }}.*:ALL"
+    login_unix_socket: /run/mysqld/mysqld.sock
+  no_log: true
+
+- name: Count the tables in Zabbix's database
+  command: >-
+    mariadb -N -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = '{{ zabbix_db_name }}'"
+  register: zabbix_tables
+  changed_when: false
+
+# Only into an empty database: the package's schema, its images and its first data, in that order.
+- name: Fill Zabbix's database
+  mysql_db:
+    name: "{{ zabbix_db_name }}"
+    state: import
+    target: "/usr/share/zabbix-server-mysql/{{ item }}.sql.gz"
+    login_unix_socket: /run/mysqld/mysqld.sock
+  loop:
+    - schema
+    - images
+    - data
+  when: zabbix_tables.stdout | int == 0
+
+- name: Copy over the script that sets up Admin's password and this server's host
+  template:
+    src: zabbix-first-admin.sh.j2
+    dest: /usr/local/sbin/zabbix-first-admin
+    mode: 0700
+    owner: root
+    group: root
+
+- name: Give Admin a password of its own, the first time
+  command: /usr/local/sbin/zabbix-first-admin
+  args:
+    creates: "{{ zabbix_admin_password_file }}"
+  register: zabbix_first_admin
+  changed_when: "'Changed:' in zabbix_first_admin.stdout"
+
+# --- The server -------------------------------------------------------------------------------------------------
+
+- name: Create the directory the server reads its extra settings from
+  file:
+    path: /etc/zabbix/zabbix_server.conf.d
+    state: directory
+    mode: 0755
+    owner: root
+    group: root
+
+- name: Tell the server how to reach its database
+  template:
+    src: zabbix-server-ansible.conf.j2
+    dest: /etc/zabbix/zabbix_server.conf.d/ansible.conf
+    mode: 0640
+    owner: root
+    group: zabbix
+  notify: restart zabbix server
+
+- name: Start the Zabbix server, now and at boot
+  service:
+    name: zabbix-server
+    enabled: yes
+    state: started
+
+- name: Create the directory the firewall reads the roles' rules from
+  file:
+    path: /etc/firewall.d
+    state: directory
+    mode: 0755
+    owner: root
+    group: root
+
+- name: Open port 10051 to the other servers it watches
+  template:
+    src: firewall-zabbix-server.sh.j2
+    dest: /etc/firewall.d/zabbix-server.sh
+    mode: 0644
+    owner: root
+    group: root
+  when: zabbix_monitored_servers | length > 0
+  notify: restart firewall
+
+- name: Remove that rule when there are none
+  file:
+    path: /etc/firewall.d/zabbix-server.sh
+    state: absent
+  when: zabbix_monitored_servers | length == 0
+  notify: restart firewall
+
+# --- The web interface ------------------------------------------------------------------------------------------
+
+# Ubuntu's package reads it from /etc/zabbix, not from the conf directory next to the code where Zabbix's own
+# packages have it: without it there, the web interface shows its setup wizard.
+- name: Tell the web interface how to reach the database and the server
+  template:
+    src: zabbix.conf.php.j2
+    dest: "{{ zabbix_frontend_config }}"
+    mode: 0640
+    owner: root
+    group: "{{ zabbix_php_group }}"
+
+- name: Create the directory for the web interface's PHP settings
+  file:
+    path: "{{ zabbix_php_settings_dir }}"
+    state: directory
+    mode: 0755
+    owner: root
+    group: root
+
+- name: Write the web interface's PHP settings
+  template:
+    src: zabbix-php.ini.j2
+    dest: "{{ zabbix_php_settings_dir }}/zabbix.ini"
+    mode: 0644
+    owner: root
+    group: root
+  notify: the zabbix site changed
+
+- name: Create the directory for Let's Encrypt's challenges
+  file:
+    path: "{{ zabbix_acme_root }}/.well-known/acme-challenge"
+    state: directory
+    mode: 0755
+
+- include_tasks: site.yml
+
+# certbot asks Let's Encrypt to fetch a file from the site, so OpenLiteSpeed has to be serving it before that.
+- name: Have OpenLiteSpeed read the site now
+  meta: flush_handlers
+
+- name: Create certbot's directory for hooks
+  file:
+    path: "{{ letsencrypt_dir }}/renewal-hooks/deploy"
+    state: directory
+    owner: root
+    group: root
+    mode: 0755
+  when: zabbix_certificate
+
+- name: Install certbot's hook for the site's certificate
+  template:
+    src: zabbix-deploy-hook.sh.j2
+    dest: "{{ letsencrypt_dir }}/renewal-hooks/deploy/2-post-deploy-hook-zabbix.sh"
+    mode: 0755
+    owner: root
+    group: root
+  when: zabbix_certificate
+
+- name: Look up the site's name
+  command: getent ahosts {{ zabbix_host }}
+  register: zabbix_lookup
+  changed_when: false
+  failed_when: false
+  when: zabbix_certificate and not zabbix_live.stat.exists
+
+- name: Say that the site's name doesn't point anywhere yet
+  debug:
+    msg: >-
+      {{ zabbix_host }} has no address, so it can't have a certificate of its own yet and OpenLiteSpeed serves the
+      site with the certificate on its HTTPS listener. Publish an A record (and an AAAA record) for {{ zabbix_host }}
+      pointing to this server, then run the playbook again.
+  when: zabbix_lookup.rc | default(0) != 0
+
+# Only for this one name, so the other certificates on the server are untouched. A refusal doesn't stop the
+# playbook: the site works without it.
+- name: Ask Let's Encrypt for the site's certificate
+  command: >
+    certbot certonly --webroot --webroot-path {{ zabbix_acme_root }}
+    --cert-name {{ zabbix_host }} --domains {{ zabbix_host }}
+    --non-interactive --agree-tos --config-dir {{ letsencrypt_dir }}
+    {{ '--email ' + letsencrypt_email if letsencrypt_email else '--register-unsafely-without-email' }}
+  register: zabbix_certbot
+  failed_when: false
+  changed_when: zabbix_certbot.rc == 0
+  when: zabbix_certificate and not zabbix_live.stat.exists and zabbix_lookup.rc | default(1) == 0
+
+- name: Say why the site has no certificate of its own
+  debug:
+    msg: >-
+      {{ zabbix_host }} got no certificate, so OpenLiteSpeed serves the site with the certificate on its HTTPS
+      listener. certbot said {{ zabbix_certbot.stderr | default(zabbix_certbot.stdout) | default('') }}
+  when: zabbix_certbot.rc | default(0) != 0
+
+# Now the settings can point at the certificate, and the site is served with it.
+- include_tasks: site.yml
+  when: zabbix_certbot.changed | default(false)
+
+- name: Say where to log in
+  debug:
+    msg: >-
+      Zabbix's web interface is at https://{{ zabbix_host }}. The first login is Admin, with the password in
+      {{ zabbix_admin_password_file }} on this server (readable by root): change it after logging in.
+  when: zabbix_first_admin.changed

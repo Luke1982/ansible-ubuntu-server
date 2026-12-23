@@ -66,6 +66,16 @@
     line: smtpd_relay_restrictions = check_policy_service { inet:127.0.0.1:10040, default_action=DUNNO }, permit_mynetworks, permit_sasl_authenticated, defer_unauth_destination
   notify: restart postfix
 
+# Port 25 takes logins too. Without this a login could send there from any domain, and the domain sending limits
+# (templates/postfwd.cf.j2), which count by the sender's domain, would count a made-up one. Mail from other servers
+# has no login, so this doesn't touch it. The submission ports check every sender themselves (below).
+- name: Let a login on port 25 send only from its own addresses
+  lineinfile:
+    path: /etc/postfix/main.cf
+    regexp: ^smtpd_sender_restrictions\s*=
+    line: smtpd_sender_restrictions = reject_authenticated_sender_login_mismatch
+  notify: restart postfix
+
 - name: Place a marker for custom postfix configuration in master.cf
   lineinfile:
     path: /etc/postfix/master.cf

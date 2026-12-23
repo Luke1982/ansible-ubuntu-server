@@ -82,38 +82,18 @@
     state: directory
     mode: 0755
 
-- name: Create the directory for the TransIP login
+# The TransIP logins every tool on this server uses: the first in transip.json and transip.key, those of other
+# accounts in accounts/. The mail role moves the one mailctl kept in /etc/mailctl here.
+- name: Create the directories for the TransIP logins
   file:
-    path: /etc/transip
+    path: "{{ item }}"
     state: directory
     owner: root
     group: root
     mode: 0700
-
-# mailctl asked for the TransIP login first and kept it in /etc/mailctl. Both tools publish DNS records, so the
-# login moves to a place that belongs to neither and is entered once per server. mailctl keeps reading its own
-# copy until it is moved over to the shared library; nothing is deleted here.
-- name: Look for a TransIP login mailctl saved earlier
-  stat:
-    path: "/etc/mailctl/{{ item }}"
-  register: mailctl_transip
   loop:
-    - transip.json
-    - transip.key
-
-- name: Take the TransIP login over from mailctl
-  copy:
-    src: "/etc/mailctl/{{ item.item }}"
-    dest: "/etc/transip/{{ item.item }}"
-    remote_src: yes
-    owner: root
-    group: root
-    mode: 0600
-    force: no
-  loop: "{{ mailctl_transip.results }}"
-  when: item.stat.exists
-  loop_control:
-    label: "{{ item.item }}"
+    - /etc/transip
+    - /etc/transip/accounts
 
 - name: Write the domainctl configuration
   copy:
@@ -138,3 +118,21 @@
       signage_repo: "{{ pisignage_repo }}"
       signage_version: "{{ pisignage_version }}"
       signage_settings: "{{ pisignage_settings }}"
+      web_group: "{{ web_ols_group }}"
+      nextcloud_php_package: "{{ nextcloud_lsphp_package }}"
+      nextcloud_php_version: "{{ nextcloud_lsphp_version }}"
+      nextcloud_php_children: "{{ nextcloud_php_children | int }}"
+      nextcloud_php_memory_mb: "{{ nextcloud_php_memory_mb | int }}"
+      nextcloud_php_upload_gb: "{{ nextcloud_php_upload_gb | int }}"
+      nextcloud_php_time_limit: "{{ nextcloud_php_time_limit | int }}"
+      nextcloud_php_opcache_mb: "{{ nextcloud_php_opcache_mb | int }}"
+      nextcloud_php_opcache_files: "{{ nextcloud_php_opcache_files | int }}"
+      nextcloud_php_apcu_mb: "{{ nextcloud_php_apcu_mb | int }}"
+      nextcloud_releases: "{{ nextcloud_releases }}"
+      nextcloud_cron_minutes: "{{ nextcloud_cron_minutes | int }}"
+      nextcloud_redis_database: "{{ nextcloud_redis_database | int }}"
+      nextcloud_phone_region: "{{ nextcloud_phone_region }}"
+      office_host: "{{ nextcloud_office_host }}"
+      s3_region: "{{ nextcloud_s3_region }}"
+      s3_endpoint: "{{ nextcloud_s3_endpoint }}"
+      s3_storage_class: "{{ nextcloud_s3_storage_class }}"

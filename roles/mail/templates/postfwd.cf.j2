@@ -7,6 +7,15 @@
 #
 # A rate() rule under its limit lets evaluation continue with the next rule;
 # the first rule over its limit answers with its 450.
+{% for rule in mail_postfwd_rules_first %}
+{% if rule.comment is defined %}
+# {{ rule.comment }}
+{% endif %}
+{{ rule.rule }}
+{% endfor %}
+{% if mail_postfwd_rules_first %}
+#
+{% endif %}
 {% for account, limits in mail_send_limits_by_account.items() %}
 {% set account_index = loop.index %}
 {% for limit in limits %}
@@ -16,6 +25,15 @@ id=ACCOUNT{{ account_index }}_DONE; sasl_username=={{ account }}; action=DUNNO
 {% endfor %}
 {% for limit in mail_send_limits %}
 id=DEFAULT_LIMIT{{ loop.index }}; sasl_username=.; action=rate(sasl_username/{{ limit.recipients }}/{{ limit.seconds }}/450 4.7.1 Sending limit reached: {{ limit.recipients }} recipients per {{ limit.seconds }} seconds. Try again later.)
+{% endfor %}
+#
+# Then all accounts of a domain together. Postfix lets a login send only from
+# its own addresses, on every port (tasks/configure-postfix.yml), so the
+# sender's domain is the customer's. The accounts above with their own
+# limits are done before this. mailctl queue check finds the text "for your
+# domain" in the mail log to tell these apart.
+{% for limit in mail_domain_send_limits %}
+id=DOMAIN_LIMIT{{ loop.index }}; sasl_username=.; action=rate(sender_domain/{{ limit.recipients }}/{{ limit.seconds }}/450 4.7.1 Sending limit reached for your domain: {{ limit.recipients }} recipients per {{ limit.seconds }} seconds. Try again later.)
 {% endfor %}
 #
 # The websites' mail (tasks/configure-website-mail.yml): site-sendmail hands it

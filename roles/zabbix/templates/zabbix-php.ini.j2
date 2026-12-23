@@ -1,0 +1,10 @@
+; {{ ansible_managed }}
+; The PHP settings Zabbix's web interface asks for, read by its own pool only (PHP_INI_SCAN_DIR in
+; {{ ols_root }}/conf/vhosts/{{ zabbix_host }}/vhconf.conf), after the extensions in mods-available.
+memory_limit = 256M
+post_max_size = 16M
+upload_max_filesize = 2M
+max_execution_time = 300
+max_input_time = 300
+; "localhost" in zabbix.conf.php means MariaDB's socket, wherever this PHP was built to look for it.
+mysqli.default_socket = /run/mysqld/mysqld.sock

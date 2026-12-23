@@ -39,14 +39,17 @@ class Config:
     queue_warn_to: str = ""
     # When it last warned, so a queue that stays long doesn't send a warning every time it is checked.
     queue_warning_state: Path = Path("/var/lib/mailctl/queue-warning.json")
+    # mailctl queue check also warns queue_warn_to about whoever runs into a sending limit, and keeps here when.
+    limit_warning_state: Path = Path("/var/lib/mailctl/limit-warning.json")
     certificate_file: Path | None = None  # by default the Let's Encrypt certificate of the hostname
     # The web root of the autoconfig and autodiscover sites, where certbot puts its challenges too.
     autodiscover_root: Path = Path("/var/www/mailautodiscover")
     # The web root where certbot proves the hostname and the mail.DOMAIN names of the mail certificate.
     mailcert_root: Path = Path("/var/www/mailcert")
-    # The TransIP login and key, which mailctl asks for when it first needs them.
-    transip_settings: Path = Path("/etc/mailctl/transip.json")
-    transip_key: Path = Path("/etc/mailctl/transip.key")
+    # The first TransIP login and key, which mailctl asks for when it first needs them; those of other accounts
+    # are kept next to them, in accounts/. domainctl and officectl use the same files.
+    transip_settings: Path = Path("/etc/transip/transip.json")
+    transip_key: Path = Path("/etc/transip/transip.key")
     # Webmail: SOGo, behind a site at webmail.DOMAIN in OpenLiteSpeed with a Let's Encrypt certificate
     sogo_address: str = "127.0.0.1:20000"
     # Where SOGo keeps a copy of every account's settings while it runs (SOGoMemcachedHost in sogo.conf).

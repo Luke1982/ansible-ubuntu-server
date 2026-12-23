@@ -14,3 +14,8 @@
   service:
     name: fail2ban
     state: restarted
+
+- name: restart zabbix agent
+  service:
+    name: zabbix-agent2
+    state: restarted

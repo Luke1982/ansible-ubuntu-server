@@ -44,6 +44,58 @@ class Config:
     signage_repo: str = "https://github.com/colloqi/pisignage-server.git"
     signage_version: str = "master"
     signage_settings: Path = Path("/etc/pisignage")
+    # Nextcloud (domainctl nextcloud). The group of the user OpenLiteSpeed runs PHP as: what Nextcloud writes is
+    # that user's, and its group's, so it stays readable to PHP.
+    web_group: str = "nogroup"
+    # The directories a Nextcloud has besides its web root and its logs: its data directory, which holds no more
+    # than its log and a marker when the files are in a bucket, and its temporary files, where uploads are put
+    # together before they go to the bucket.
+    nextcloud_data: str = "data"
+    nextcloud_tmp: str = "tmp"
+    # LiteSpeed's PHP that runs Nextcloud: a version of its own, newer than the one the sites share. Each
+    # Nextcloud has a pool of it that no other site reaches, with these settings.
+    nextcloud_php_package: str = "lsphp85"
+    nextcloud_php_version: str = "8.5"
+    # The PHP processes one Nextcloud may have. Each OpenLiteSpeed worker may hold its share of them (maxConns),
+    # worked out from the number of workers in httpd_config.conf.
+    nextcloud_php_children: int = 50
+    nextcloud_php_memory_mb: int = 512
+    nextcloud_php_upload_gb: int = 16
+    nextcloud_php_time_limit: int = 3600
+    nextcloud_php_opcache_mb: int = 256
+    nextcloud_php_opcache_files: int = 20000
+    nextcloud_php_apcu_mb: int = 128
+    # Where the releases are fetched from: every one is there, with its checksum next to it.
+    nextcloud_releases: str = "https://download.nextcloud.com/server/releases"
+    nextcloud_cron_minutes: int = 5
+    cron_dir: Path = Path("/etc/cron.d")
+    # Redis, installed with the web role: Nextcloud's cache and its file locking. Every Nextcloud may share one
+    # database, because the keys it writes start with its own instance id; the WordPress sites use 0.
+    nextcloud_redis_host: str = "localhost"
+    nextcloud_redis_port: int = 6379
+    nextcloud_redis_database: int = 1
+    nextcloud_phone_region: str = "NL"
+    # How a new Nextcloud sends its mail, when this server has Postfix: over SMTP to it, as this name at the
+    # hostname. Only set when it is installed, so it can be changed in Nextcloud itself afterwards.
+    nextcloud_mail_host: str = "localhost"
+    nextcloud_mail_port: int = 25
+    nextcloud_mail_from: str = "nextcloud"
+    # The bucket a Nextcloud keeps its files in: Scaleway's object storage, one bucket per Nextcloud, in a project
+    # of its own with a key of its own. The key those are made with is entered once per server with "domainctl
+    # nextcloud credentials" and kept in scaleway_settings; what was made for each Nextcloud is kept in
+    # scaleway_made. Both are readable by root alone.
+    scaleway_settings: Path = Path("/etc/domainctl/scaleway.json")
+    scaleway_made: Path = Path("/etc/domainctl/nextcloud")
+    scaleway_api: str = "https://api.scaleway.com"
+    s3_region: str = "nl-ams"  # Amsterdam; fr-par and pl-waw are Scaleway's others
+    # The Collabora Online on this server, which its Nextclouds open documents in: the name it is reached at, or
+    # nothing when this server has none. Each Nextcloud domainctl keeps is let into it and has Nextcloud Office
+    # pointed at it.
+    office_host: str = ""
+    coolwsd_config: Path = Path("/etc/coolwsd/coolwsd.xml")
+    coolwsd_service: str = "coolwsd"
+    s3_endpoint: str = "s3.{region}.scw.cloud"
+    s3_storage_class: str = "STANDARD"
 
     def home(self, user: str) -> Path:
         return self.home_root / user
@@ -57,6 +109,34 @@ class Config:
 
     def template_path(self) -> Path:
         return self.ols_root / self.template_file
+
+    def data_of(self, user: str) -> Path:
+        """A Nextcloud's data directory. Deliberately not under the web root."""
+        return self.home(user) / self.nextcloud_data
+
+    def tmp_of(self, user: str) -> Path:
+        return self.home(user) / self.nextcloud_tmp
+
+    def nextcloud_php_root(self) -> Path:
+        return self.ols_root / self.nextcloud_php_package
+
+    def lsphp(self) -> Path:
+        """The PHP OpenLiteSpeed runs a Nextcloud's pages on."""
+        return self.nextcloud_php_root() / "bin" / "lsphp"
+
+    def php(self) -> Path:
+        """The same PHP on the command line, for occ and the background jobs."""
+        return self.nextcloud_php_root() / "bin" / "php"
+
+    def php_ini_dir(self) -> Path:
+        return self.nextcloud_php_root() / "etc" / "php" / self.nextcloud_php_version
+
+    def php_settings_dir(self, user: str) -> Path:
+        """Where the settings of one Nextcloud's PHP go. PHP reads every .ini in it."""
+        return self.php_ini_dir() / f"{user}.d"
+
+    def s3_host(self, region: str) -> str:
+        return self.s3_endpoint.format(region=region)
 
     def transip_access(self) -> Access:
         return Access(self.transip_settings, self.transip_key, self.hostname, TOOL)
@@ -85,7 +165,8 @@ def load(path: Path | None = None) -> Config:
 
     values = {}
     for name, value in data.items():
-        convert = _path if isinstance(settings[name].default, Path) else _text
+        default = settings[name].default
+        convert = _path if isinstance(default, Path) else _number if isinstance(default, int) else _text
         try:
             values[name] = convert(value)
         except (TypeError, ValueError):
@@ -101,3 +182,13 @@ def _text(value) -> str:
 
 def _path(value) -> Path:
     return Path(_text(value))
+
+
+def _number(value) -> int:
+    """A whole number, given as a number or as text: Ansible writes every value in config.json as text unless it
+    is told otherwise, so a port read from there is "6379" and not 6379."""
+    if isinstance(value, bool):
+        raise TypeError(value)
+    if isinstance(value, int):
+        return value
+    return int(_text(value).strip())

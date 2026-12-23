@@ -1,0 +1,45 @@
+---
+# A Zabbix server, with its web interface at zabbix.<hostname>, served by OpenLiteSpeed like phpMyAdmin is. It
+# needs the web role (OpenLiteSpeed and its PHP) and the db role (MariaDB) on the same server, and comes from
+# Ubuntu's own packages: Zabbix 7.0 LTS on Ubuntu 26.04. The server watches itself through the agent the basic
+# role installs: set zabbix_server: 127.0.0.1 in its inventory file.
+
+ols_root: /usr/local/lsws
+letsencrypt_dir: /etc/letsencrypt
+# Email address for the Let's Encrypt account, used when certbot has no account yet.
+letsencrypt_email: ""
+
+# The web interface: the name it is reached at, which needs an A record (and an AAAA record, when the server
+# has IPv6) pointing to this server, and where the package puts it.
+zabbix_host: "zabbix.{{ hostname }}"
+zabbix_frontend_root: /usr/share/zabbix
+# Its settings, which hold the database password. Ubuntu's package reads them here.
+zabbix_frontend_config: /etc/zabbix/zabbix.conf.php
+# Where Let's Encrypt's challenges for its certificate are put: not in the package's directory, which is apt's.
+zabbix_acme_root: /var/www/zabbix-acme
+# A certificate of its own, as soon as the name points here. Until then OpenLiteSpeed serves it with the
+# certificate on its HTTPS listener. Set it to no to keep it that way.
+zabbix_certificate: yes
+
+# The web interface runs on LiteSpeed's PHP, the version the sites share, as OpenLiteSpeed's own user.
+zabbix_lsphp_version: "8.3"
+zabbix_lsphp_dir: "{{ ols_root }}/lsphp{{ zabbix_lsphp_version | replace('.', '') }}"
+zabbix_lsphp_ini_dir: "{{ zabbix_lsphp_dir }}/etc/php/{{ zabbix_lsphp_version }}"
+zabbix_php_group: nogroup
+# The PHP settings Zabbix's web interface checks for when it starts, in a directory of their own, which its
+# pool is told to read after the extensions. The pool's processes are known by this line in their environment.
+zabbix_php_settings_dir: /etc/zabbix/php
+zabbix_php_environment: "PHP_INI_SCAN_DIR={{ zabbix_lsphp_ini_dir }}/mods-available:{{ zabbix_php_settings_dir }}"
+
+# Its database in MariaDB. The password is made on the server the first time and kept there, readable by root
+# only; nothing outside the server knows it.
+zabbix_db_name: zabbix
+zabbix_db_user: zabbix
+zabbix_db_password_file: /etc/zabbix/db-password
+# The web interface's Admin gets a password of its own on the first run, instead of Zabbix's well-known
+# "zabbix". It is written here, readable by root only: log in with it and change it.
+zabbix_admin_password_file: /root/zabbix-admin-password
+
+# Other servers whose agents send this one their figures (active checks, to port 10051): their addresses. The
+# firewall opens the port to these alone. This server's own agent talks to it over localhost and needs no entry.
+zabbix_monitored_servers: []

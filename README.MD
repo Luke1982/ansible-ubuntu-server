@@ -141,11 +141,12 @@ Each server has its own playbook (e.g. `web01.whservice.nl.yml`) in the project 
 
 | Role | What it does |
 |------|-------------|
-| `basic` | Hostname, base packages, unattended-upgrades, Linux users, SSH hardening, iptables firewall (applied at boot), fail2ban, and a read-only user for the NAS to copy `/home` and `/var/vmail` with (below) |
-| `web` | OpenLiteSpeed with LiteSpeed's PHP 8.3, PHP-FPM and CLI from Ubuntu (8.3 on Ubuntu 24.04, 8.5 on 26.04), Composer (global), wp-cli, nvm (system-wide), Redis with the PHP extension for it (object caching), certbot, fail2ban jails for WordPress password guessing, Let's Encrypt directory, the shared virtual host template, and `domainctl` (below) |
+| `basic` | Hostname, base packages, unattended-upgrades, Linux users, SSH hardening, iptables firewall (applied at boot), fail2ban, a read-only user for the NAS to copy `/home` and `/var/vmail` with (below), and the Zabbix agent when the inventory names a Zabbix server (`zabbix_server`) |
+| `web` | OpenLiteSpeed with LiteSpeed's PHP 8.3, PHP-FPM and CLI from Ubuntu (8.3 on Ubuntu 24.04, 8.5 on 26.04), Composer (global), wp-cli, nvm (system-wide), Redis with the PHP extension for it (object caching), certbot, fail2ban jails for WordPress password guessing, Let's Encrypt directory, the shared virtual host template, and `domainctl` (below). With `web_nextcloud: true`, LiteSpeed's PHP 8.5 and boto3 for Nextclouds with their files at Scaleway |
 | `db` | MariaDB, phpMyAdmin on a site of its own at `pma.<hostname>`, and a gzipped dump of every database every night (below) |
-| `mail` | Postfix, Dovecot with full-text IMAP search (fts-xapian) and login tracking, OpenDKIM, SpamAssassin that also learns from the mail people file by hand, SOGo (webmail, calendars, address books and ActiveSync), one folder per kind of mail whatever the mail program calls it, a limit per mailbox with a warning before it is reached, 30 days in Trash and 14 more to undo a deletion, per-user and per-website sending limits (postfwd), a warning mail when the queue gets long, no delivery reports (DSN) offered on port 25, so nobody can have this server send one in its own name, fail2ban jails for SMTP, IMAP and webmail brute force, and `mailctl` (below) |
+| `mail` | Postfix, Dovecot with full-text IMAP search (fts-xapian) and login tracking, OpenDKIM, SpamAssassin that also learns from the mail people file by hand, SOGo (webmail, calendars, address books and ActiveSync), one folder per kind of mail whatever the mail program calls it, a limit per mailbox with a warning before it is reached, 30 days in Trash and 14 more to undo a deletion, per-user, per-domain and per-website sending limits (postfwd), a warning mail when the queue gets long or someone runs into a sending limit, no delivery reports (DSN) offered on port 25, so nobody can have this server send one in its own name, fail2ban jails for SMTP, IMAP and webmail brute force, and `mailctl` (below) |
 | `office` | Collabora Online (coolwsd) behind OpenLiteSpeed at `office.<domain>`, LiteSpeed's PHP 8.5 for Nextcloud, and `officectl` (below), which sets up a Nextcloud of its own per customer at `NAME.office.<domain>`. It needs the `web` and `db` roles |
+| `zabbix` | A Zabbix server (7.0 LTS, from Ubuntu's packages) with its database in MariaDB and its web interface at `zabbix.<hostname>`, served by OpenLiteSpeed (below). It needs the `web` and `db` roles |
 
 ## Tuning for the machine
 
@@ -163,7 +164,10 @@ amount of memory, which Ansible reads from the server itself.
 
 | Setting | What it is | Where it goes |
 |---------|-----------|---------------|
-| `maxConns`, `PHP_LSAPI_CHILDREN` | How many pages the sites' PHP serves at once: five per core, no more than half the memory would hold with every one of them at `memory_limit`, and never fewer than four | the `lsphp` block of `httpd_config.conf` |
+| `httpdWorkers` | How many workers OpenLiteSpeed runs: one per core, at most 8 (what it picks itself when the file doesn't say) | the top of `httpd_config.conf` |
+| `PHP_LSAPI_CHILDREN` | How many PHP processes serve the sites: ten per core, no more than half the memory would hold with every one of them at `memory_limit`, and never fewer than four | the `lsphp` block of `httpd_config.conf` |
+| `maxConns` | How many of those one OpenLiteSpeed worker may hold: 10, or less if the workers together would hold more than there are. Each worker keeps connections of its own, so workers × `maxConns` must stay under `PHP_LSAPI_CHILDREN`, or a few busy workers take every process and the requests on the others wait | the same block |
+| `pcKeepAliveTimeout` | 10 seconds: a connection to PHP with nothing to do is closed after that, so its process is free again. Without it OpenLiteSpeed keeps it open forever, and the process stays busy doing nothing | the same block |
 | `PHP_INI_SCAN_DIR` | The directory the settings file below is read from, after the extensions in `mods-available` | the same block |
 | `LSAPI_AVOID_FORK` | Keeps the PHP processes that are there instead of stopping and starting them around every busy moment | the same block |
 | `memSoftLimit`, `memHardLimit` | Off. The opcache is memory every PHP process shares, but each is counted for the whole of it, so a limit here stops processes using nothing of their own | the same block |
@@ -182,9 +186,9 @@ those two directories. Ansible leaves it alone and doesn't know about it, and
 PHP and MariaDB read both: delete it once, so the settings have one place they
 are changed.
 
-Of `httpd_config.conf`, only the lines in the four rows above are Ansible's; the
-rest is left the way WebAdmin wrote it. They go in the `extProcessor lsphp`
-block, and a run stops with an error if the server's config hasn't got one,
+Of `httpd_config.conf`, only the lines in the seven rows above are Ansible's; the
+rest is left the way WebAdmin wrote it. All but `httpdWorkers` go in the
+`extProcessor lsphp` block, and a run stops with an error if the server's config hasn't got one,
 rather than leave the settings somewhere they mean nothing.
 
 A VPS sometimes reports the whole host's cores and memory instead of its own
@@ -306,6 +310,27 @@ site, out of reach of every other name that site answers to. Its settings are
 kept, with a passphrase added for cookie login, so a restart doesn't sign
 everybody out; the file it replaces is kept as `config.inc.php.previous`.
 
+## Zabbix
+
+The `zabbix` role installs a Zabbix server, and the `basic` role installs Zabbix agent 2 on every server whose inventory file names the Zabbix server that watches it:
+
+```yaml
+      zabbix_server: 127.0.0.1        # on the server that runs Zabbix itself
+      zabbix_server: 203.0.113.20     # on a server another one watches
+```
+
+The agent answers on port 10050, which the firewall opens to that address alone. The server watches itself: on the first run, the host Zabbix comes with ("Zabbix server") gets this server's name, the name its agent reports under, so the template "Linux by Zabbix agent" works without anything set up by hand. Another server is added in the web interface under its own hostname, with the same template. When its agent sends figures by itself (active checks, port 10051), put its address in `zabbix_monitored_servers` in the Zabbix server's inventory file, so the firewall lets it in.
+
+The web interface is at `https://zabbix.<hostname>`, set up like phpMyAdmin: a site of its own in OpenLiteSpeed, with its own Let's Encrypt certificate as soon as its name points to the server, and a pool of LiteSpeed's PHP 8.3. Its name needs an A record (and an AAAA record). Its settings file is written by the role, so Zabbix's setup wizard never shows.
+
+**The first login** is `Admin`. Zabbix comes with the password `zabbix`, which everyone knows, so the first run replaces it with one of its own and writes it to `/root/zabbix-admin-password`, readable by root. Log in with it, change it, and make a user of your own.
+
+The database password is made on the server on the first run and kept in `/etc/zabbix/db-password`, readable by root; the server reads it from `/etc/zabbix/zabbix_server.conf.d/ansible.conf` and the web interface from `/etc/zabbix/zabbix.conf.php`. Nothing outside the server knows it.
+
+Zabbix's web package asks for PHP, and Ubuntu's PHP would bring Apache along, which would try to take ports 80 and 443 from OpenLiteSpeed. So the role forbids apt to install Apache (`/etc/apt/preferences.d/no-apache`) and installs PHP's CGI binary, which starts nothing, to be the PHP that package gets.
+
+To keep an eye on the PHP of the sites, add an item `proc.num[lsphp]` to the server's host: the number of PHP processes, which the agent counts without any setup.
+
 ## The firewall
 
 iptables, written by the playbook as one shell script, `/usr/local/bin/start_firewall.sh`, from [`roles/basic/templates/start_firewall.sh.j2`](roles/basic/templates/start_firewall.sh.j2). There is nothing else: no saved rule set, no `iptables-save`, no ufw. `firewall.service` runs the script at boot, and the playbook runs it again whenever it changes, so **a rule added by hand with `iptables` is gone at the next boot**. Rules belong in that template.
@@ -360,7 +385,7 @@ bash roles/mail/tests/f2b-mail-ignore/run-tests.sh
 Localhost, and whatever is in `fail2ban_ignore_ips` in the server's inventory file in `private/`. Every jail
 lets those off, so it is for addresses you own: an office where everybody shares one fixed address, say, where
 one person with last week's password still saved in their mail program would otherwise get the whole building
-banned. The playbook writes them to `/etc/fail2ban/jail.d/ignoreip.conf`; `fail2ban-client get dovecot ignoreip`
+banned. The playbook writes them to `/etc/fail2ban/jail.d/zz-ignoreip.conf`, which fail2ban reads last; `fail2ban-client get dovecot ignoreip`
 shows what fail2ban is really using.
 
 ### WordPress
@@ -391,7 +416,9 @@ Web servers get `domainctl`, a command-line tool for the sites on the server. Ru
 | `domainctl delete SITE` | Removes a site, by its name or its domain; `--purge` takes the user and its files too. A site that stopped before it had a virtual host is only its user and files, so those go without `--purge` |
 | `domainctl hostname` | Gives the server's own name a Let's Encrypt certificate, through a site of its own that only answers Let's Encrypt (the virtual host `Server`). Postfix and Dovecot present it |
 | `domainctl sync` | Brings the template block and every site's permissions up to date. Run it by hand; the playbook only says to |
-| `domainctl dns credentials` | The TransIP login, shared with mailctl |
+| `domainctl dns credentials` | A TransIP login: the first, another account's, or a new key for one already saved. Shared with mailctl and officectl. A domain in another TransIP account needs that account's login; each domain is published with the account it is in |
+| `domainctl dns accounts` | The TransIP logins on this server, and whether TransIP accepts each |
+| `domainctl dns forget LOGIN` | Removes a TransIP login and its key from this server |
 | `domainctl wp install USER` | Installs WordPress on a site with wp-cli: its own database and MariaDB user, and the WP fail2ban plugin |
 | `domainctl wp check [--fix]` | Which WordPress sites have WP fail2ban active; `--fix` installs and activates it where it isn't |
 | `domainctl database add USER` | A MariaDB database and a user of the same name for a site that is not WordPress, with `--dump FILE` read into it. It says the password once and writes it nowhere: such a site keeps its settings in a file of its own, which nothing here can read. A dump inside the web root is moved out of it afterwards, since everything there can be downloaded |
@@ -461,7 +488,7 @@ months on. Take its DNS record away as well, or the next run without `--no-www` 
 1. Works out the user name from the domain (`example.nl` becomes `example`), or takes `--user`.
 2. Makes the user, its home directory, `public_html/www` and `logs`, with a placeholder page, and sets the ACL entries above. This happens whatever the DNS says, so a site that is moving here can be put in place before its domain is.
 3. Looks the domain and `www.DOMAIN` up **in real DNS**, because that is what Let's Encrypt checks. The domain has to point here, and only here.
-   - A name with **no record at all** is offered to TransIP, if the domain is in that account and uses TransIP's nameservers.
+   - A name with **no record at all** is offered to TransIP, if the domain is in one of the server's TransIP accounts and uses TransIP's nameservers.
    - A name that **still points at the old server** is offered the move: it asks first, naming what it takes away, since visitors go to this server as soon as the old record expires. It never moves a name without a yes (`--yes` answers for you).
    - Either way it waits until TransIP's nameservers serve the new record.
    - When the domain still doesn't point here, that is where it stops: the directories are ready, and it says to run the same command again after the move. The virtual host and the certificate wait, because Let's Encrypt would refuse them.
@@ -508,6 +535,130 @@ the piSignage server", the row of its own table is called `piSignage` and holds 
 WordPress", the number that copies a website is not offered for it, and `g` moves it. The new server is asked whether it has that piSignage server already — `domainctl signage list`, not the
 list of sites, since it is not one — so the row turns `done` once it is across. Its DNS is not moved before the
 server is: the screens would be sent at a machine that hasn't got the thing they talk to.
+
+### Nextclouds
+
+A server with `web_nextcloud: true` in its playbook gets LiteSpeed's PHP 8.5 for Nextcloud and boto3, and can run a
+Nextcloud per customer, each at a domain of its own, with the files people keep in it in a bucket of its own at
+Scaleway:
+
+| Command | What it does |
+|---------|-------------|
+| `domainctl nextcloud credentials` | The Scaleway key each Nextcloud's project, key and bucket are made with, once per server (below). Checked with Scaleway, kept in `/etc/domainctl/scaleway.json`, readable by root alone |
+| `domainctl nextcloud add cloud.example.nl` | A Nextcloud with its own Linux user, database, PHP pool, virtual host, certificate, background jobs, and an empty bucket (`nextcloud-cloud-example-nl` unless `--bucket` says otherwise) in a project of its own at Scaleway, with a key that may only use that project. Says the first administrator's password once. Run it again to finish or repair one |
+| `domainctl nextcloud import DOMAIN --from DIR` | Brings in an existing Nextcloud, from another server or set up by hand on this one (below) |
+| `domainctl nextcloud list` | The Nextclouds with their domain, version and certificate |
+| `domainctl nextcloud doctor [NAME]` | DNS, certificate, permissions, settings, background jobs, the bucket, and every warning Nextcloud's own overview page has (`occ setupchecks`) |
+| `domainctl nextcloud occ NAME ...` | Nextcloud's own `occ`, as the user its PHP runs as |
+| `domainctl nextcloud office NAME [--off]` | Gives a Nextcloud Office in this server's Collabora, or takes it away again (below) |
+| `domainctl nextcloud optimize NAME` | Puts right what a Nextcloud brought from another server, in maintenance mode: the settings of its old server (proxies, debug mode), compressed tables, 4-byte characters, small file ids, and Nextcloud's own repair steps, the slow ones too. Then domainctl's settings, and what Nextcloud's own checks still find. An import does this by itself |
+| `domainctl nextcloud update [NAME]` | The next release: the newest of its major version, and from there the newest of the next one. One step per run, since Nextcloud never skips a major version |
+| `domainctl nextcloud delete NAME` | Takes it off the server; `--purge` also its database, user and home. The bucket is never deleted here: do that in Scaleway's console once you are sure |
+
+What a new one gets is what Nextcloud's administration manual recommends, and `domainctl nextcloud doctor` shows
+what Nextcloud's own checks say about it:
+
+- **PHP**: a pool of its own (`roles/web/defaults/main.yml`, `nextcloud_php_*`): 512 MB per request, 16 GB
+  uploads, an hour for long jobs, `output_buffering` off, a 256 MB opcache with `save_comments` on, and APCu for the
+  command line too. Its settings are in `/usr/local/lsws/lsphp85/etc/php/8.5/USER.d/60-nextcloud.ini`.
+- **Caching and locking**: APCu for its local cache, Redis (database 1) for the shared cache and the file locks.
+- **Background jobs**: cron every five minutes (`/etc/cron.d/nextcloud-USER`), with Nextcloud set to cron.
+- **Addresses** without `index.php` (`htaccess.RewriteBase`), `overwrite.cli.url`, HTTPS, HSTS, the maintenance
+  window at 1:00 UTC, phone numbers read as Dutch, and the indices a release adds put in.
+- **Apps**: the ones its release brings are root's and only read; the ones from the app store go in `custom_apps`,
+  which is its own. Its own web updater is off: `domainctl nextcloud update` does that.
+- **Files**: in its bucket, path-style at `s3.nl-ams.scw.cloud`, with only the checksums S3 requires, and no question
+  whether the bucket exists before every request. Its data directory, outside the web root, only holds its log.
+- **Mail**: through this server's Postfix as `nextcloud@HOSTNAME`, when there is one; it can be changed in Nextcloud.
+
+Its code is root's and Nextcloud may only read it, like officectl's Nextclouds: what it writes is its settings, its
+app-store apps, its `.htaccess` and its temporary files. One bucket per Nextcloud, always: Nextcloud names every file
+in a bucket after its number in its own database, so two in one bucket write over each other's files. `add` refuses
+a bucket that already has files in it. The domain has to point here before anything is made; a name without a
+record is offered to TransIP like `domainctl add` does.
+
+#### Collabora
+
+On a server with Collabora Online (the office role, or one set up by hand), `nextcloud_office_host` names it, like
+`office.example.nl`. No Nextcloud gets to use it by itself: `domainctl nextcloud office NAME` gives one Office, and
+`--off` takes it away again. With it, Nextcloud Office (`richdocuments`) is switched on and pointed at that
+Collabora, with this server's own addresses as the only ones that may call back as Collabora, and Collabora's
+`coolwsd.xml` gets a group for the Nextcloud's name in `storage/wopi/alias_groups`. That group is what lets it in, and
+`add`, `update` and `optimize` keep the settings of a Nextcloud that has one right. domainctl only adds and removes
+its own Nextclouds' groups there; the rest of the file, and a group somebody added by hand, stay as they are.
+Collabora is restarted when its list changes, which closes the documents open in it, so the command asks first.
+`delete` takes the Nextcloud out of it, and `doctor` says whether Office works for one that has it.
+
+Collabora's built-in CODE server (`richdocumentscode`), a copy of Collabora that runs inside a Nextcloud's own PHP,
+is never let run, with or without a Collabora on the server: every run of `add`, `import`, `update` and `optimize`
+removes the app, the Nextcloud's virtual host refuses its folder, so it can't run even when somebody installs it
+again from the app store, and `doctor` says when it is back.
+
+#### Scaleway
+
+Each Nextcloud gets a project of its own at Scaleway, named `nextcloud-DOMAIN`, with an application of the same name.
+That application's policy gives it `ObjectStorageFullAccess` in that project and nowhere else, and its key, whose
+preferred project is that one, makes the bucket and goes into the Nextcloud's settings. So a Nextcloud can reach its
+own bucket and no other. What was made is kept in `/etc/domainctl/nextcloud/USER.json`, readable by root alone, since
+Scaleway shows a key's secret once: a run that stops halfway goes on with it.
+
+domainctl makes those with one key per server, entered with `domainctl nextcloud credentials`. Make it once in
+Scaleway's console, under IAM: an application (say `domainctl`) with a policy that gives it `IAMManager` for the
+whole organization, and an API key of that application, without a preferred project. That key may do anything in
+the organization, so it never goes into a Nextcloud. An organization has room for 25 projects unless Scaleway is
+asked for more (Organization, Quotas).
+
+`domainctl sync` writes each Nextcloud's virtual host, PHP settings, cron file and permissions again; Nextcloud's own
+settings are put back by `domainctl nextcloud add DOMAIN`.
+
+#### Bringing in an existing Nextcloud
+
+`domainctl nextcloud import DOMAIN --from DIR` makes a Nextcloud like `add` does out of an existing one: the same
+users, files, shares and apps, on the release it had, which `update` then takes further. `DIR` is the old
+Nextcloud's directory, the one with `occ` and `config/config.php`. It needs MySQL or MariaDB; one on SQLite is
+moved to MySQL on the old server first (`occ db:convert-type`).
+
+- **Its database**: with `--dump FILE` (`.sql` or `.sql.gz`) that dump is read in. Without it, the database its
+  settings name is copied from this server's MariaDB, and the old one is left as it was.
+- **Its files, already in an S3 bucket**: the bucket stays. Nothing is copied, and the new one gets the same bucket
+  and key in its settings, so the old one must never come out of maintenance mode again.
+- **Its files in its data directory**: they are copied into a new bucket at Scaleway, each under the name Nextcloud
+  gives a file in a bucket, and its database is then told where they are. `--data DIR` says where the data
+  directory is on this server when it isn't where the old settings say. Run the same command again if it stops: it
+  copies what is still missing. Files the database knows and the disk doesn't are listed in
+  `/home/USER/import-missing.txt`. Previews are made again as they are looked at. A Nextcloud with server-side
+  encryption on is refused.
+- **A Nextcloud on this server** is put in maintenance mode first, and stays there: the new one takes its place.
+  When it served the domain itself, the domain is taken off its virtual host once the new one is ready; the rest of
+  that virtual host stays. Its own Linux user usually has the name the domain would give, so name the new one with
+  `--user`:
+
+```bash
+domainctl nextcloud import nc.example.nl --from /home/ncexample/public_html/www --user cloudexample
+```
+
+- **A Nextcloud on another server**: put it in maintenance mode there, and bring its directory, its data directory
+  and a dump of its database here:
+
+```bash
+# on the old server
+sudo -u www-data php /var/www/nextcloud/occ maintenance:mode --on
+mysqldump --single-transaction nextcloud | gzip > /root/nextcloud.sql.gz
+# on this one
+rsync -a old.server.nl:/var/www/nextcloud/ /root/import/nextcloud/
+rsync -a old.server.nl:/var/www/nextcloud/data/ /root/import/data/   # not needed when its files are in a bucket
+rsync -a old.server.nl:/root/nextcloud.sql.gz /root/import/
+domainctl nextcloud import cloud.example.nl --from /root/import/nextcloud --dump /root/import/nextcloud.sql.gz --data /root/import/data
+```
+
+Before it comes out of maintenance mode, the import puts right what it brought along, as `domainctl nextcloud
+optimize` does: the proxies of its old server and debug mode leave its settings, tables an old MySQL stored
+compressed are stored as Nextcloud wants them, its database is made to take 4-byte characters, its file ids become
+big numbers, and Nextcloud's own repair steps run, the slow ones too.
+
+When the domain still points at the old server, everything is set up and served over HTTP; point the domain here and
+run `domainctl nextcloud add DOMAIN` to get the certificate. A new bucket gets a project and a key of its own,
+like `add` makes.
 
 OpenLiteSpeed's config is changed by reading it and renaming a new file into place, so two commands doing that at once would lose one another's changes. Both tools take a lock first, `/run/serverctl-openlitespeed.lock`, and hold it for the whole of the change: `domainctl add` including certbot, and `mailctl webmail sync`, `mailctl certificate sync` and `mailctl autodiscover publish` over their read and write. The second command waits; after five minutes it gives up and says another command is still busy.
 
@@ -575,8 +726,8 @@ That is safe because the keys Nextcloud writes all start with its own instance i
    is one nobody can open a document in, and that is better said before anything is made than after.
 2. Looks `NAME.office.<domain>` up **in real DNS**, because that is what Let's Encrypt checks -- and so does
    Collabora, every time it opens a document. A name with no record at all is offered to TransIP; a name that
-   points somewhere else is reported and nothing is made. The TransIP login is the one `domainctl dns
-   credentials` saved.
+   points somewhere else is reported and nothing is made. The TransIP logins are the ones `domainctl dns
+   credentials` saved, and the domain is published with the account it is in.
 3. Makes the Linux user, the directories above, the access control entries that let OpenLiteSpeed in, and the
    settings of its PHP.
 4. Makes the database and its MariaDB user, with a password only Nextcloud's own settings hold.
@@ -647,7 +798,7 @@ Mail servers get `mailctl`, a command-line tool for the mail domains, addresses,
 | `mailctl certificate sync` | Puts the hostname and every `mail.DOMAIN` that points here in one certificate, and makes Postfix and Dovecot read it (below). Run it by hand; the playbook only says to |
 | `mailctl spam set example.nl required_score 4` | Changes a spam setting for an account, a domain or the whole server |
 | `mailctl spam learn` | Teaches SpamAssassin from everybody's Junk folder and inbox; runs every night by itself (below) |
-| `mailctl queue check` | Mails `mail_queue_warn_to` who sends the mail waiting in Postfix's queue once 100 messages or more are waiting; runs every 10 minutes by itself |
+| `mailctl queue check` | Mails `mail_queue_warn_to` who sends the mail waiting in Postfix's queue once 100 messages or more are waiting, and who ran into a sending limit in the last hour; runs every 10 minutes by itself |
 | `mailctl filters show info@example.nl` | Shows an account's mail filters |
 | `mailctl filters import mailserver.json` | Takes only the filters from another server's file, into webmail's list (below) |
 | `mailctl filters run info@example.nl` | Runs an account's filters over the mail that is already in a folder (below) |
@@ -820,7 +971,7 @@ Before certbot is asked, mailctl checks that OpenLiteSpeed really answers for th
 
 Every certificate mailctl asks for has an RSA key, though certbot makes an elliptic-curve one by default: these are served to mail programs and to Microsoft's own ActiveSync servers, which phones using Outlook go through, and those refuse a certificate they see no RSA cipher suite for. Certbot renews the certificate by itself, and its deploy hook restarts OpenLiteSpeed so it uses the new one. `mailctl doctor` shows how a domain's site is doing, and `mailctl domain delete` takes the site along. `dns publish` keeps the two records of a domain that has the site, and removes a previous provider's for the other domains.
 
-The first time, `dns publish` asks for the TransIP login and a key pair's private key (`mailctl dns credentials` enters or replaces them). Make the key pair in TransIP's control panel, under the API settings of your account, and put the server's addresses on its whitelist; mailctl shows them. It checks that TransIP accepts the key and saves both in `/etc/mailctl` (`transip.json` and `transip.key`, readable only by root), where Ansible leaves them alone. Try it without changing anything: `mailctl dns publish example.nl --dry-run`.
+The first time, `dns publish` asks for the TransIP login and a key pair's private key (`mailctl dns credentials` enters another account's, or a new key for one already saved). Make the key pair in TransIP's control panel, under the API settings of the account, and put the server's addresses on its whitelist; mailctl shows them. It checks that TransIP accepts the key and saves both in `/etc/transip`, readable only by root: the first login in `transip.json` and `transip.key`, those of other accounts in `accounts/LOGIN.json` and `accounts/LOGIN.key`. domainctl and officectl use the same logins, and each domain is published with the account it is in; `domainctl dns accounts` lists them. A login mailctl kept in `/etc/mailctl` before is moved there by the playbook, as another account's when `/etc/transip` already has a different one. Try it without changing anything: `mailctl dns publish example.nl --dry-run`.
 
 Every command asks for what you leave out. In scripts, pass everything on the command line and give passwords through standard input, never as an argument:
 
@@ -896,6 +1047,7 @@ It moves:
 - Domains that are nothing but a redirect, whole and without copying a byte. Their `Redirect`, `RedirectMatch` and `RewriteRule` lines are read from Apache, nginx and OpenLiteSpeed, written as Apache rules, and put in the new site's own `.htaccess`: every site on the new server is an instance of one shared OpenLiteSpeed template, which no site may change, and that template loads each site's `.htaccess` (`autoLoadHtaccess`). What a name does besides redirecting — a `ProxyPass`, a rewrite inside the site, an nginx rule with variables that have no Apache equivalent — is never guessed at: it is named on the customer's screen and in the report, to set up by hand.
 - Sites that are not WordPress, with `f` on the customer's screen. It offers the databases on this server, the ones that belong to no site first; `s` at that question leaves that site alone and goes on to the next one, since the question is the first thing `f` asks and a customer may have a site you didn't come for. It dumps the one you pick into the site's own directory with `mysqldump --single-transaction --quick`; the files and the dump go over in one rsync, and the new server makes the database and reads it in (`domainctl database add`). What it cannot do is write the new password into the site: such a site keeps its database settings in a file of its own, and nothing here can read which. So the new server says the password once and the screen shows it with the database, the user and the host, to put in place by hand. The dump is then moved out of the web root there, where anyone could have downloaded it. Until that is done the customer's row says `copy it`, and its next step is "copy its files".
 - The cron jobs that belong to a site, with their paths and their PHP rewritten for the new server. A job that uses something outside the site is shown and skipped.
+- A Nextcloud whose files are in an S3 bucket, with `n` on the customer's screen. A web root with `occ` and `config/config.php` in it is one; its row says `nextcloud`. After a yes it goes into maintenance mode here and **stays in it**: the new one gets the same bucket and key, and two Nextclouds writing in one bucket write over each other's files. Its directory (without a data directory inside it) and a dump of its database go to `/var/lib/migrate/nextcloud/USER` on the new server, which runs `domainctl nextcloud import ... --no-dns` with them. Then it asks whether to move the DNS, which `domainctl nextcloud add DOMAIN --yes` does there, with the certificate; number 6 does the same later. Its own cron job stays here: domainctl gives the new one its own. One with its files in its data directory, or its database on another machine, is not moved: see [Bringing in an existing Nextcloud](#bringing-in-an-existing-nextcloud).
 - What SpamAssassin has learned about spam (its `bayes` database), with `s` at the prompt or `migrate.py spam`. It is added to what the new server learned itself, after asking when that is anything at all: per token the counts of both are added up, and a message both have already learned from is not counted twice. It goes into a database beside the new server's own first, and is merged into it in one transaction once all of it is there.
 - The address books and calendars of webmail, with `k` on a customer's own screen. SOGo keeps them in a database of its own and not in the mailbox, so the messages being across does not bring them: the customer would open webmail on the new server to an empty address book. `sogo-tool backup` writes each account's out here, the files go over with rsync, and `sogo-tool restore` reads them back in there — the account's settings first, which hold its signature and its filters, then every folder. That is SOGo's own way of doing it and survives the two servers running different versions of it, where copying its tables across by hand would break the first time a newer SOGo kept them differently. A folder that is already there is added to and never emptied, so doing it twice costs time and nothing else, and a server that never ran webmail simply has nothing of it to copy.
 - The messages in the mailboxes, with `9` on a customer's own screen. imapsync runs on the new server and reads the mailbox here over IMAP, one account at a time, and asks for that account's own password; nothing here is deleted and no message is copied twice, so a copy that was stopped and started again brings over what is new since. A copy of tens of gigabytes keeps running on the new server when the tool is closed. The customer's screen holds how much the mailboxes hold here beside how much of it the new server has, so you can see which mail is across already. What settles it is imapsync's own word: after each copy it says how many messages it found here that the new server hasn't got, and the screen reads that, not the files. A maildir holds files dovecot doesn't serve as messages, so the two servers never add up to the same number, and counting them was inventing messages that were never missing. Where imapsync has never run the files are still counted, by message and not by size. Mail that landed here after the last copy counts as still to come: both servers say how long ago, never when, so a clock that differs can't hide it. Those numbers are read off the maildirs here and there, which is quick and needs no password; `c` on the customer's screen asks imapsync itself instead (`--justfoldersizes`), which opens both mailboxes with the account's own password and counts every folder on each side, so you see exactly which folder is short. It copies nothing. A mailbox that was moved between servers before carries more than one name for the same folder: its sent mail opens as `Sent` and as `Verzonden items` and as `INBOX.Sent`, all three the one folder here. imapsync's `--automap` knows `Sent` and `Drafts` and `Trash` and `Junk` by those names but not with `INBOX.` in front of them, so a `--regextrans2` beside it says that those belong in the folder of that name on the new server; without it the copy makes a second folder there and the mailbox keeps its sent mail twice, in two folders, for ever. Only those names lose the prefix: another folder under `INBOX` is the only copy of that mail there is, and taking it out from under `INBOX` would put it where the customer doesn't look. `c` folds those names back together as well, and counts a folder that answers to three names once: counting it three times said three times as much was missing as really was. What a mailbox **weighs** is never compared between the two servers: the new one may keep its mail compressed where the old one keeps it plain, and one account here serves 10.6 GB of messages out of 5.4 GB of files. Judged on its bytes a mailbox that was wholly copied read "part" for ever, while the board above it called the mail done and offered to point its DNS. The board's own **Messages** column says how many messages are still only here, which is what those minutes of measuring at the start of a run are for; the measurement is written down and the next run reads it back.

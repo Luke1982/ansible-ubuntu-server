@@ -25,7 +25,7 @@ from serverctl import openlitespeed
 from serverctl.errors import CtlError
 from serverctl.openlitespeed import Member, Template
 
-from . import layout, ownhost
+from . import layout, nchosting, ownhost
 
 from ..config import TOOL, Config
 
@@ -220,4 +220,6 @@ def waiting_for_dns(config: Config, lines: list[str] | None = None) -> list[str]
         homes = sorted(path.name for path in config.home_root.iterdir() if path.is_dir())
     except OSError:
         return []
-    return [name for name in homes if name not in served and layout.made_by_domainctl(config, name)]
+    # A Nextcloud's home has the same directories, and it is no site.
+    return [name for name in homes if name not in served and layout.made_by_domainctl(config, name)
+            and not nchosting.made_here(config, name)]

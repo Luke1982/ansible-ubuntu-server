@@ -1,0 +1,25 @@
+---
+# What "domainctl nextcloud" needs on top of the sites: the PHP the Nextclouds run on, and boto3, which domainctl
+# makes their buckets at Scaleway with and copies an imported Nextcloud's files into one with.
+#
+# The PHP is LiteSpeed's, in a version of its own next to the one the sites share: Nextcloud asks for a newer one,
+# and a Nextcloud that is a member of the sites' template can't have settings of its own at all. Each Nextcloud
+# gets a pool of it with its own settings, written by domainctl; the directory its modules are read from is made
+# here, so PHP has it before it is told to read it. The office role installs the same packages for officectl's
+# Nextclouds, which is no conflict: they are the same packages.
+
+- name: Install the PHP the Nextclouds run on, and boto3
+  apt:
+    pkg: >-
+      {{ [nextcloud_lsphp_package]
+         + (nextcloud_lsphp_modules | map('regex_replace', '^', nextcloud_lsphp_package + '-') | list)
+         + ['python3-boto3'] }}
+    state: present
+
+- name: Create the directory the Nextclouds' PHP reads its modules from
+  file:
+    path: "{{ ols_root }}/{{ nextcloud_lsphp_package }}/etc/php/{{ nextcloud_lsphp_version }}/mods-available"
+    state: directory
+    owner: root
+    group: root
+    mode: 0755

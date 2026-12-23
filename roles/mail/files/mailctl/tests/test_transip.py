@@ -298,3 +298,76 @@ def test_an_unreachable_api_is_explained(monkeypatch, failure):
 )
 def test_uses_transip_nameservers(nameservers, at_transip):
     assert transip.uses_transip_nameservers(nameservers) is at_transip
+
+
+# Domains in more than one TransIP account: each is read and changed with the account it is in.
+
+class AccountClient:
+    """One TransIP account, holding some zones; what it was asked is kept."""
+
+    def __init__(self, login, zones, refused=False):
+        self.login = login
+        self.named = f"the TransIP account {login}"
+        self.zones = zones
+        self.refused = refused
+        self.asked = []
+        self.added = []
+
+    def dns_entries(self, zone):
+        return self._answer(zone, lambda: list(self.zones[zone]))
+
+    def add_dns_entry(self, zone, entry):
+        self._answer(zone, lambda: self.added.append((zone, entry)))
+
+    def _answer(self, zone, answer):
+        self.asked.append(zone)
+        if self.refused:
+            raise transip.LoginRefused(f"TransIP refused to log in as {self.login}")
+        if zone not in self.zones:
+            raise transip.NotInAccount(f"{zone} isn't in {self.login}")
+        return answer()
+
+
+def test_a_domain_is_read_and_changed_in_the_account_that_holds_it():
+    first, second = AccountClient("mailadmin", {"example.nl": []}), AccountClient("customer", {"klant.nl": []})
+    both = transip.Accounts([first, second])
+    entry = Entry("_test", 60, "TXT", "x")
+
+    assert both.dns_entries("klant.nl") == []
+    first.asked.clear()
+    both.add_dns_entry("klant.nl", entry)
+
+    assert first.asked == [] and second.added == [("klant.nl", entry)]
+
+
+def test_a_refused_login_does_not_stop_the_other_accounts_but_is_said_when_none_has_the_domain():
+    refused = AccountClient("old", {}, refused=True)
+
+    assert transip.Accounts([refused, AccountClient("customer", {"klant.nl": []})]).dns_entries("klant.nl") == []
+    with pytest.raises(transip.LoginRefused, match="old"):
+        transip.Accounts([refused, AccountClient("customer", {})]).dns_entries("klant.nl")
+
+
+def test_a_domain_in_no_account_names_them_all_and_how_to_add_one():
+    both = transip.Accounts([AccountClient("mailadmin", {}), AccountClient("customer", {})])
+
+    with pytest.raises(transip.NotInAccount) as raised:
+        both.dns_entries("elders.nl")
+
+    assert "any of the TransIP accounts mailadmin and customer" in raised.value.message
+    assert "mailctl dns credentials" in raised.value.hint
+
+
+def test_another_accounts_login_is_saved_next_to_the_first(config, transip_key_pair, fake_transip):
+    transip.save_credentials(config, "mailadmin", transip_key_pair[0].read_text(), send=fake_transip.send)
+    saved = transip.save_credentials(config, "customer", transip_key_pair[0].read_text(), send=fake_transip.send)
+
+    assert saved.key == transip.accounts_directory(config) / "customer.key"
+    assert [account.login for account in transip.saved_accounts(config)] == ["mailadmin", "customer"]
+    assert transip.accounts(config, read_only=True, send=fake_transip.send).logins == ("mailadmin", "customer")
+
+
+@pytest.mark.parametrize("login", ["../etc/passwd", "", "a b"])
+def test_a_login_that_could_not_be_a_file_name_is_refused(config, transip_key_pair, login):
+    with pytest.raises(MailctlError, match="isn't a TransIP login"):
+        transip.save_credentials(config, login, transip_key_pair[0].read_text())

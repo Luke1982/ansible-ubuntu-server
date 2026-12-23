@@ -1,5 +1,5 @@
 [Unit]
-Description=Warn by mail when a lot of mail is waiting in Postfix's queue
+Description=Warn by mail when a lot of mail is waiting in Postfix's queue, or someone runs into a sending limit
 Documentation=man:postqueue(1)
 After=postfix.service
 

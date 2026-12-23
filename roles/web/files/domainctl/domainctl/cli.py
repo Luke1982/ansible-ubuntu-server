@@ -6,7 +6,7 @@ from typer.core import TyperGroup
 from serverctl import ui
 from serverctl.errors import CtlError
 
-from .commands import database, dns, signage, site, wordpress
+from .commands import database, dns, nextcloud, signage, site, wordpress
 
 
 class _DomainctlGroup(TyperGroup):
@@ -35,6 +35,7 @@ app.add_typer(dns.app, name="dns")
 app.add_typer(wordpress.app, name="wp")
 app.add_typer(signage.app, name="signage")
 app.add_typer(database.app, name="database")
+app.add_typer(nextcloud.app, name="nextcloud")
 app.command()(site.add)
 app.command()(site.repair)
 app.command(name="list")(site.list_sites)

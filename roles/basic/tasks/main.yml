@@ -25,4 +25,7 @@
 - include_tasks: setup-nasbackup.yml
   when: nas_backup_key | length > 0
 - include_tasks: setup-firewall.yml
+# Only on a server whose inventory file names the Zabbix server that watches it (zabbix_server).
+- include_tasks: setup-zabbix.yml
+  when: zabbix_server | length > 0
 - include_tasks: setup-migratectl.yml

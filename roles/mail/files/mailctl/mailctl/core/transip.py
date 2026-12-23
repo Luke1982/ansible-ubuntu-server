@@ -38,6 +38,7 @@ _ENTER_AGAIN = "Enter the login and key again with: mailctl dns credentials"
 _REFUSED_HINT = ("Check the login and the key, and that this server's addresses are on the API whitelist in TransIP's "
                  f"control panel. {_ENTER_AGAIN}")
 _PEM = re.compile(r"-----BEGIN ((?:RSA )?PRIVATE KEY)-----(.*?)-----END \1-----", re.DOTALL)
+_LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
 # (method, url, headers, body) -> (HTTP status, response body)
 Send = Callable[[str, str, dict[str, str], bytes | None], tuple[int, bytes]]
@@ -50,6 +51,11 @@ class Credentials:
     # Tokens that work from any address, for a key made without "only accept IP addresses from the whitelist".
     global_key: bool = False
 
+    @property
+    def settings(self) -> Path:
+        """The file next to the key that holds the login."""
+        return self.key.with_suffix(".json")
+
 
 class NotInAccount(MailctlError):
     """The domain isn't in the TransIP account."""
@@ -60,35 +66,81 @@ class LoginRefused(MailctlError):
 
 
 def saved_credentials(config: Config) -> Credentials | None:
-    """The login and key mailctl saved, or None before they're entered."""
-    if not config.transip_settings.exists() or not config.transip_key.exists():
+    """The first login and key saved on this server, or None before one is entered."""
+    return _read(config.transip_settings, config.transip_key)
+
+
+def accounts_directory(config: Config) -> Path:
+    """Where the logins of further TransIP accounts are kept, next to the first: a domain can belong to another
+    account. domainctl and officectl use the same files."""
+    return config.transip_settings.parent / "accounts"
+
+
+def saved_accounts(config: Config) -> list[Credentials]:
+    """Every login saved on this server: the first one, then those of the other accounts by name."""
+    found = [saved_credentials(config)]
+    directory = accounts_directory(config)
+    if directory.is_dir():
+        found += [_read(settings, settings.with_suffix(".key")) for settings in sorted(directory.glob("*.json"))]
+    logins: set[str] = set()
+    accounts = []
+    for credentials in found:
+        if credentials and credentials.login not in logins:
+            logins.add(credentials.login)
+            accounts.append(credentials)
+    return accounts
+
+
+def _read(settings_path: Path, key: Path) -> Credentials | None:
+    if not settings_path.exists() or not key.exists():
         return None
     try:
-        settings = json.loads(config.transip_settings.read_text())
+        settings = json.loads(settings_path.read_text())
     except (OSError, ValueError) as error:
-        raise MailctlError(f"Can't read {config.transip_settings}: {error}.", hint=_ENTER_AGAIN) from None
+        raise MailctlError(f"Can't read {settings_path}: {error}.", hint=_ENTER_AGAIN) from None
     login, global_key = (settings.get(name) if isinstance(settings, dict) else None for name in ("login", "global_key"))
     if not isinstance(login, str) or not isinstance(global_key, bool):
-        raise MailctlError(f"{config.transip_settings} isn't what mailctl saved.", hint=_ENTER_AGAIN)
-    return Credentials(login, config.transip_key, global_key)
+        raise MailctlError(f"{settings_path} isn't what was saved there.", hint=_ENTER_AGAIN)
+    return Credentials(login, key, global_key)
+
+
+def login_name(value: str) -> str:
+    """A TransIP login as it is typed, checked: it names the files its key is kept in."""
+    login = value.strip()
+    if not _LOGIN.fullmatch(login):
+        raise MailctlError(f"'{login}' isn't a TransIP login.",
+                           hint="It is the account name you log in to TransIP's control panel with.")
+    return login
 
 
 def save_credentials(config: Config, login: str, key: str, send: Send | None = None) -> Credentials:
-    """Saves the login and key once TransIP accepts them. Tokens that only work from the addresses on the API
-    whitelist are tried first, as in TransIP's own library; a key made without that requirement needs tokens that
-    work from anywhere, so those are tried next."""
-    directory = config.transip_key.parent
-    directory.mkdir(parents=True, exist_ok=True)
+    """Saves the login and key once TransIP accepts them: in the first place when there is no login yet or it is
+    the first one's, and next to it as another account when it isn't.
+
+    Tokens that only work from the addresses on the API whitelist are tried first, as in TransIP's own library; a
+    key made without that requirement needs tokens that work from anywhere, so those are tried next."""
+    login = login_name(login)
+    try:
+        first = saved_credentials(config)
+    except MailctlError:
+        first = None  # unreadable: what is entered now replaces it
+    if first is None or first.login == login:
+        settings_path, key_path = config.transip_settings, config.transip_key
+    else:
+        directory = accounts_directory(config)
+        settings_path, key_path = directory / f"{login}.json", directory / f"{login}.key"
+    directory = key_path.parent
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     candidate = _write_private(directory, normalise_key(key))
     try:
         system.run("openssl", "pkey", "-in", str(candidate), "-noout")
         accepted = _accepted(Credentials(login, candidate), config.hostname, send)
-        os.replace(candidate, config.transip_key)
+        os.replace(candidate, key_path)
     finally:
         candidate.unlink(missing_ok=True)
     settings = _write_private(directory, json.dumps({"login": login, "global_key": accepted.global_key}) + "\n")
-    os.replace(settings, config.transip_settings)
-    return replace(accepted, key=config.transip_key)
+    os.replace(settings, settings_path)
+    return replace(accepted, key=key_path)
 
 
 def normalise_key(text: str) -> str:
@@ -132,6 +184,10 @@ class Client:
     @property
     def login(self) -> str:
         return self._credentials.login
+
+    @property
+    def named(self) -> str:
+        return f"the TransIP account {self.login}"
 
     def check(self) -> None:
         """Logs in and makes a request: TransIP may give out a token that only works from whitelisted addresses,
@@ -226,6 +282,79 @@ class Client:
         payload = json.dumps(body).encode() if isinstance(body, dict) else body
         headers = {**headers, "Content-Type": "application/json", "Accept": "application/json"}
         return self._send(method, API + path, headers, payload)
+
+
+class Accounts:
+    """Every TransIP account saved on this server, used as one: a domain's requests go to the account it is in.
+
+    Which account that is, is found out by asking each in turn; TransIP answers 404 for a domain in another
+    account. A login TransIP refuses doesn't stop the others from being asked, but it is what's said when no
+    account has the domain, since the domain may well be in that one.
+    """
+
+    def __init__(self, clients: list[Client]) -> None:
+        self._clients = clients
+        self._holders: dict[str, Client] = {}
+
+    @property
+    def logins(self) -> tuple[str, ...]:
+        return tuple(client.login for client in self._clients)
+
+    @property
+    def login(self) -> str:
+        return " or ".join(self.logins)
+
+    @property
+    def named(self) -> str:
+        if len(self._clients) == 1:
+            return self._clients[0].named
+        *most, last = self.logins
+        return f"any of the TransIP accounts {', '.join(most)} and {last}"
+
+    def dns_entries(self, domain: str) -> list[Entry]:
+        return self._ask(domain, lambda client: client.dns_entries(domain))
+
+    def replace_dns_entries(self, domain: str, entries: tuple[Entry, ...]) -> None:
+        self._ask(domain, lambda client: client.replace_dns_entries(domain, entries))
+
+    def add_dns_entry(self, domain: str, entry: Entry) -> None:
+        self._ask(domain, lambda client: client.add_dns_entry(domain, entry))
+
+    def remove_dns_entry(self, domain: str, entry: Entry) -> None:
+        self._ask(domain, lambda client: client.remove_dns_entry(domain, entry))
+
+    def nameservers(self, domain: str) -> list[str]:
+        return self._ask(domain, lambda client: client.nameservers(domain))
+
+    def _ask(self, domain: str, request):
+        holder = self._holders.get(domain.lower())
+        if holder:
+            return request(holder)
+        refused = None
+        for client in self._clients:
+            try:
+                answer = request(client)
+            except NotInAccount:
+                continue
+            except LoginRefused as problem:
+                refused = refused or problem
+                continue
+            self._holders[domain.lower()] = client
+            return answer
+        if refused:
+            raise refused
+        raise NotInAccount(f"TransIP: {domain} isn't in {self.named}.",
+                           hint=f"See the records to publish by hand with: mailctl dns show {domain}. If it is in "
+                                f"another TransIP account, add that login with: mailctl dns credentials")
+
+
+def accounts(config: Config, *, read_only: bool, send: Send | None = None) -> Accounts | None:
+    """A client for every login saved on this server, or None before one is entered."""
+    saved = saved_accounts(config)
+    if not saved:
+        return None
+    return Accounts([Client(credentials, hostname=config.hostname, read_only=read_only, send=send)
+                     for credentials in saved])
 
 
 def _as_json(entry: Entry) -> dict:

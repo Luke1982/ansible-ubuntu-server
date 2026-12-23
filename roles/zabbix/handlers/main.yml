@@ -1,0 +1,34 @@
+---
+
+- name: restart zabbix server
+  service:
+    name: zabbix-server
+    state: restarted
+
+# Graceful: requests in progress are finished first. lswsctrl may start OpenLiteSpeed and its watchdog in the
+# background, which keep its output open: without the redirect, the task would never end.
+- name: restart openlitespeed
+  listen: the zabbix site changed
+  shell: "{{ ols_root }}/bin/lswsctrl restart </dev/null >/dev/null 2>&1"
+
+# The graceful restart leaves the PHP processes that are running in place, and those keep the settings they
+# started with. Stopping the web interface's ones after it makes a changed setting count: the next request starts
+# new ones. They are known by the settings directory in their environment. This handler has to stay below
+# "restart openlitespeed", because handlers run in the order they are written here.
+- name: stop zabbix php
+  listen: the zabbix site changed
+  shell: |
+    for environ in /proc/[0-9]*/environ; do
+      if { tr '\0' '\n' < "$environ"; } 2>/dev/null | grep -qx '{{ zabbix_php_environment }}'; then
+        pid=${environ#/proc/}
+        kill "${pid%/environ}" && echo "stopped ${pid%/environ}"
+      fi
+    done
+  register: zabbix_php_stopped
+  changed_when: "'stopped' in zabbix_php_stopped.stdout"
+
+# The basic role's firewall, which reads this role's rule in /etc/firewall.d.
+- name: restart firewall
+  systemd:
+    name: firewall
+    state: restarted

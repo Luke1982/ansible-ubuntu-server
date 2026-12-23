@@ -180,3 +180,21 @@ def test_mailctls_copy_agrees_on_the_lock_file():
     assert found.group(1) == str(openlitespeed.LOCK_FILE), (
         "mailctl and domainctl would take different locks, which protects neither"
     )
+
+
+def test_the_workers_are_read_from_the_top_of_the_config():
+    assert openlitespeed.workers(["serverName", "httpdWorkers              4", "user nobody"]) == 4
+
+
+def test_without_httpd_workers_it_counts_the_processors_up_to_eight(monkeypatch):
+    monkeypatch.setattr(openlitespeed.os, "cpu_count", lambda: 32)
+    assert openlitespeed.workers(["serverName"]) == 8
+    monkeypatch.setattr(openlitespeed.os, "cpu_count", lambda: 2)
+    assert openlitespeed.workers(["serverName"]) == 2
+
+
+def test_the_workers_together_never_hold_more_php_processes_than_there_are():
+    lines = ["httpdWorkers              8"]
+    assert openlitespeed.connections_per_worker(50, lines) == 6
+    assert openlitespeed.connections_per_worker(80, lines) == 10
+    assert openlitespeed.connections_per_worker(4, lines) == 1

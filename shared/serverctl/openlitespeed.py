@@ -34,6 +34,16 @@ from .errors import CtlError
 # A value spanning lines, like rewrite rules: "rules <<<END_rules", up to a line holding just "END_rules".
 _HEREDOC = re.compile(r"<<<\s*(\S+)\s*$")
 _VALUE_COLUMN = 26  # where WebAdmin lines up values
+# How many workers OpenLiteSpeed runs when httpd_config.conf doesn't say: the number of processors, but no more
+# than this (its source, src/main/httpserver.cpp). The web role writes httpdWorkers down; this is for a server
+# where it didn't.
+WORKERS_BY_ITSELF = 8
+# How long a connection to a pool of PHP may stay open with nothing to do (pcKeepAliveTimeout), in seconds.
+# OpenLiteSpeed keeps it open forever when it isn't said, and the PHP process on the other end stays tied to it all
+# that time, busy doing nothing. The web role gives the sites' PHP the same (lsphp_idle_connection_secs).
+PHP_IDLE_SECONDS = 10
+_WORKERS = re.compile(r"httpdWorkers\s+(\d+)\s*$")
+
 # Every tool that changes OpenLiteSpeed's config waits for this one lock, so the path must be the same in all of
 # them. It is outside OpenLiteSpeed's config directory, which belongs to WebAdmin's user, and on a tmpfs, so a
 # lock never outlives the reboot that killed whatever held it.
@@ -140,6 +150,24 @@ def config_file(root: Path) -> Path:
 
 def read(root: Path) -> list[str]:
     return _read(config_file(root))[0].splitlines()
+
+
+def workers(lines: list[str]) -> int:
+    """How many workers OpenLiteSpeed runs: httpdWorkers at the top of its config, or the number it picks itself
+    without one."""
+    for line in lines:
+        found = _WORKERS.match(line)
+        if found:
+            return max(1, int(found.group(1)))
+    return max(1, min(os.cpu_count() or 1, WORKERS_BY_ITSELF))
+
+
+def connections_per_worker(processes: int, lines: list[str]) -> int:
+    """maxConns for a pool of this many PHP processes. Every OpenLiteSpeed worker keeps connections of its own,
+    each with a process on the other end, so maxConns counts per worker: with as many as there are processes, two
+    or three busy workers between them take every one, and a request on another worker waits until OpenLiteSpeed
+    gives up on it. So the workers together may never hold more than there are."""
+    return max(1, processes // workers(lines))
 
 
 def write(root: Path, lines: list[str], tool: str = "serverctl") -> None:

@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from conftest import Mailctl
 
-from mailctl.core import queue, system
+from mailctl.core import limits, queue, system
 
 NOW = datetime.now(timezone.utc)
 
@@ -50,7 +50,8 @@ def sent(tmp_path, fake_command):
 def settings(config, tmp_path, monkeypatch):
     """mailctl on this server, warning info@example.nl from 3 waiting messages."""
     configured = replace(config, queue_warn_at=3, queue_warn_to="info@example.nl",
-                         queue_warning_state=tmp_path / "queue-warning.json")
+                         queue_warning_state=tmp_path / "queue-warning.json",
+                         limit_warning_state=tmp_path / "limit-warning.json")
     config_file = tmp_path / "config.json"
     config_file.write_text(json.dumps(asdict(configured), default=str))
     monkeypatch.setenv("MAILCTL_CONFIG", str(config_file))
@@ -167,3 +168,123 @@ def test_the_last_warning_is_remembered(tmp_path):
     queue.remember_warning(when, state)
 
     assert queue.last_warning(state) == when
+
+
+# --- Who ran into a sending limit ---------------------------------------------------------------------------------
+
+HOST = "server.hosting.example"
+
+
+def refused(sender: str, minutes_ago: int = 5, scope: str = "", recipients: int = 30, seconds: int = 3600,
+            helo: str = "[192.168.1.20]") -> str:
+    """The line Postfix logs for a recipient postfwd refused (templates/postfwd.cf.j2)."""
+    when = (NOW - timedelta(minutes=minutes_ago)).astimezone().isoformat()
+    return (f"{when} web03 postfix/submission/smtpd[4242]: NOQUEUE: reject: RCPT from unknown[203.0.113.5]: 450 4.7.1 "
+            f"<someone@gmail.com>: Recipient address rejected: Sending limit reached{scope}: {recipients} recipients "
+            f"per {seconds} seconds. Try again later.; from=<{sender}> to=<someone@gmail.com> proto=ESMTP "
+            f"helo=<{helo}>\n")
+
+
+@pytest.fixture
+def logged(settings, waiting):
+    """logged(*lines) puts these lines in the mail log; the queue is short."""
+    def write(*lines: str) -> None:
+        settings.mail_logs[1].write_text("".join(lines))
+    return write
+
+
+def test_every_kind_of_limit_is_told_apart_and_counted():
+    lines = [
+        refused("Info@Klant.nl"), refused("info@klant.nl", 3),
+        refused("sales@klant.nl", scope=" for your domain", recipients=100),
+        refused(f"garagerenard@{HOST}", scope=" for this website", recipients=300, helo=f"garagerenard.{HOST}"),
+        refused(f"x@{HOST}", scope=" for the websites on this server", recipients=3000, seconds=86400,
+                helo="made.up"),
+        "Dec  7 12:00:00 web03 postfix/smtpd[1]: NOQUEUE: reject: RCPT from x[1.2.3.4]: 554 5.7.1 Relay access denied\n",
+    ]
+
+    found = limits.hits(lines, HOST, NOW)
+
+    assert [(hit.kind, hit.name, hit.refused, hit.limit) for hit in found] == [
+        ("account", "info@klant.nl", 2, "30 recipients an hour"),
+        ("domain", "klant.nl", 1, "100 recipients an hour"),
+        ("website", "garagerenard", 1, "300 recipients an hour"),
+        ("websites", "", 1, "3000 recipients a day"),
+    ]
+
+
+def test_refusals_over_a_day_old_dont_count():
+    found = limits.hits([refused("info@klant.nl", 25 * 60), refused("info@klant.nl")], HOST, NOW)
+
+    assert found[0].refused == 1
+
+
+def test_nobody_over_a_limit_warns_nobody(logged, sent):
+    logged(refused("info@klant.nl", 3 * 60))
+
+    output = Mailctl().ok("queue", "check")
+
+    assert "Nobody ran into a sending limit in the last hour." in output
+    assert sent.calls == []
+
+
+def test_running_into_a_limit_mails_who_and_which(logged, sent):
+    logged(refused("info@klant.nl"), refused("info@klant.nl"),
+           refused("sales@klant.nl", scope=" for your domain", recipients=100))
+
+    output = Mailctl().ok("queue", "check")
+
+    assert "Warned info@example.nl." in output
+    assert sent.calls == [["-i", "--", "info@example.nl"]]
+    mail = sent.mails[0]
+    assert f"Subject: Sending limit reached on {HOST}: info@klant.nl, klant.nl\n" in mail
+    assert "  account info@klant.nl                        2 refused, limit 30 recipients an hour, last at " in mail
+    assert "  domain klant.nl (all its accounts together)  1 refused, limit 100 recipients an hour, last at " in mail
+
+
+def test_a_sender_is_warned_about_once_while_it_keeps_running_into_its_limit(logged, sent):
+    logged(refused("info@klant.nl"))
+    Mailctl().ok("queue", "check")
+    logged(refused("info@klant.nl"), refused("info@klant.nl", 1))
+
+    output = Mailctl().ok("queue", "check")
+
+    assert len(sent.calls) == 1
+    assert "was warned about each of them" in output
+
+
+def test_a_new_sender_is_warned_about_at_once_and_alone(logged, sent):
+    logged(refused("info@klant.nl"))
+    Mailctl().ok("queue", "check")
+    logged(refused("info@klant.nl"), refused("news@other.nl", 1))
+
+    Mailctl().ok("queue", "check")
+
+    assert len(sent.calls) == 2
+    assert "Subject: Sending limit reached on server.hosting.example: news@other.nl\n" in sent.mails[1]
+
+
+def test_the_warning_comes_again_after_hours(settings, logged, sent):
+    logged(refused("info@klant.nl"))
+    limits.remember_warnings({"account:info@klant.nl": NOW - limits.WARN_AGAIN}, NOW - limits.WARN_AGAIN,
+                             settings.limit_warning_state)
+
+    Mailctl().ok("queue", "check")
+
+    assert len(sent.calls) == 1
+
+
+def test_old_warnings_are_forgotten(tmp_path):
+    state = tmp_path / "limit-warning.json"
+    old = NOW - limits.WARN_AGAIN - timedelta(minutes=1)
+
+    limits.remember_warnings({"account:a@x.nl": old, "domain:x.nl": NOW}, NOW, state)
+
+    assert list(limits.last_warnings(state)) == ["domain:x.nl"]
+
+
+def test_a_limit_warning_state_that_cant_be_read_means_no_warning_went_out(tmp_path):
+    state = tmp_path / "limit-warning.json"
+    state.write_text("[1, 2]")
+
+    assert limits.last_warnings(state) == {}

@@ -61,9 +61,61 @@
     state: directory
     mode: 0755
 
+# The TransIP logins every tool on this server uses: the first in transip.json and transip.key, those of other
+# accounts in accounts/. mailctl asks for them itself, so Ansible doesn't write them.
+- name: Create the directories for the TransIP logins
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: 0700
+  loop:
+    - /etc/transip
+    - /etc/transip/accounts
+
+# mailctl kept its login in /etc/mailctl before every tool shared /etc/transip. It moves there: as the first login
+# when there is none yet, or as another account's when /etc/transip already has a different one. Nothing is
+# overwritten, and /etc/mailctl's copy is left alone.
+- name: Read the TransIP login mailctl kept, and the first one in /etc/transip
+  slurp:
+    src: "{{ item }}"
+  register: transip_logins
+  failed_when: false
+  loop:
+    - /etc/mailctl/transip.json
+    - /etc/transip/transip.json
+
+- name: Look for the key that goes with mailctl's TransIP login
+  stat:
+    path: /etc/mailctl/transip.key
+  register: mailctl_transip_key
+
+- name: Move mailctl's TransIP login to /etc/transip
+  copy:
+    src: "/etc/mailctl/transip.{{ item }}"
+    dest: "{{ transip_destination }}.{{ item }}"
+    remote_src: yes
+    owner: root
+    group: root
+    mode: 0600
+    force: no
+  loop:
+    - json
+    - key
+  when:
+    - mailctl_transip_key.stat.exists
+    - mailctl_transip_login is match('^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+    - mailctl_transip_login != shared_transip_login
+  vars:
+    mailctl_transip_login: "{{ (transip_logins.results[0].content | b64decode | from_json).login | default('')
+      if 'content' in transip_logins.results[0] else '' }}"
+    shared_transip_login: "{{ (transip_logins.results[1].content | b64decode | from_json).login | default('')
+      if 'content' in transip_logins.results[1] else '' }}"
+    transip_destination: "{{ '/etc/transip/accounts/' ~ mailctl_transip_login if shared_transip_login
+      else '/etc/transip/transip' }}"
+
 # The sending limits are the ones postfwd enforces (templates/postfwd.cf.j2).
-# mailctl asks for the TransIP login and key itself and keeps them next to this
-# file (transip.json, transip.key), so Ansible leaves those alone.
 - name: Write the mailctl configuration
   copy:
     dest: /etc/mailctl/config.json

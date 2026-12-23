@@ -9,7 +9,7 @@ from serverctl.dnsnames import NameCheck, State
 from serverctl.errors import CtlError
 from serverctl.transip import NotInAccount
 
-from ..core import certificates, hostsite, layout, signage, sites, template
+from ..core import certificates, hostsite, layout, nchosting, signage, sites, template
 from ..core.sites import Site
 from ..session import Session, open_session
 from . import dns
@@ -233,6 +233,9 @@ def _leftover(config, given: str) -> str:
     """The user of a site that has no virtual host, but the user and directories domainctl makes. For a domain,
     that is the user add makes for it by default, unless that one is the site of another domain."""
     name = names.user_name_for(given) if "." in given else given
+    if nchosting.find(config, name) or nchosting.made_here(config, name):
+        # Its home looks like a site's from the outside, and deleting it here would take people's Nextcloud.
+        raise CtlError(f"{name} is a Nextcloud, not a site.", hint=f"Remove it with: domainctl nextcloud delete {name}")
     if sites.find(config, name) or not users.exists(name) or not layout.made_by_domainctl(config, name):
         raise no_site(config, given)
     return name
@@ -343,6 +346,9 @@ def sync() -> None:
                     not (config.docroot_of(site.user, site.webroot) / "index.html").exists():
                 ui.success(f"Took the placeholder page away from {site.user}: its own index is there now.")
                 changed = True
+        from .nextcloud import sync_all  # here: nextcloud.py takes the DNS steps from this module
+
+        changed |= sync_all(config)
         if changed:
             openlitespeed.restart(config.ols_root)
         # Ansible reads this line to tell whether anything changed.
@@ -461,7 +467,8 @@ def _resolve(session: Session, name: str, no_dns: bool, yes: bool) -> NameCheck:
 def _reserve(config, site: Site, is_retry: bool, existing_user: bool) -> None:
     """Checks that nothing else on this server already answers to the site's names."""
     lines = sites.read(config)
-    clash = sites.taken_by_another(config, site.names, site.user, lines) or signage.serving(config, site.names)
+    clash = sites.taken_by_another(config, site.names, site.user, lines) or signage.serving(config, site.names) \
+        or nchosting.serves_one_of(config, site.names, lines)
     if clash:
         raise CtlError(clash, hint="Remove it first, or choose another domain.")
     if is_retry or existing_user or not users.exists(site.user) or layout.made_by_domainctl(config, site.user):

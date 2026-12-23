@@ -170,6 +170,15 @@ context /{serving.CHALLENGES}/  {{
   allowBrowse             1
 }}
 
+# Everything else under /cool/ is an ordinary request (the clipboard a paste goes through, among others).
+# OpenLiteSpeed hands it only to a context of exactly the websocket's path: under "context /" alone it looks
+# for the file in the site's own folder and answers 404, and pasting does nothing.
+context /cool/  {{
+  type                    proxy
+  handler                 coolwsd
+  addDefaultCharset       off
+}}
+
 context /  {{
   type                    proxy
   handler                 coolwsd

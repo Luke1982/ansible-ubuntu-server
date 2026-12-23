@@ -51,14 +51,31 @@ mailctl_lib: /usr/local/lib/mailctl
 # login (see templates/postfwd.cf.j2). Keep them ordered from the shortest
 # window to the longest, so recipients refused by a short window don't use up
 # a longer one.
+# 30 an hour is plenty for a person, and far too few for a mailing list.
 mail_send_limits:
+  - recipients: 30
+    seconds: 3600
   - recipients: 300
+    seconds: 86400
+
+# And for all accounts of a domain together, counted by the domain of the
+# sender address, so a customer can't spread a mailing over many mailboxes.
+mail_domain_send_limits:
+  - recipients: 100
     seconds: 3600
   - recipients: 1000
     seconds: 86400
 
+# postfwd rules of this server alone, before all the limits above and below: a
+# block on one sending host, say. Each is a line in postfwd's own syntax, with
+# an optional comment above it. Set them in the server's inventory file.
+mail_postfwd_rules_first: []
+#  - comment: "host.example.com may send single mails, no bulk"
+#    rule: "id=EXAMPLE_BULK; client_address=192.0.2.1; action=rate(client_address/10/600/554 5.7.1 Bulk mail from this host is blocked.)"
+
 # Accounts that need other limits than mail_send_limits, e.g. one that sends a
-# newsletter. An empty list means no limit for that account.
+# newsletter. An empty list means no limit for that account. These accounts
+# don't count toward their domain's limits either.
 mail_send_limits_by_account: {}
 #  newsletter@example.com:
 #    - recipients: 2000
@@ -84,6 +101,7 @@ mail_websites_send_limits:
 mail_website_user: nobody
 
 # mailctl queue check, every 10 minutes: from how many messages waiting in Postfix's queue it warns, and who.
+# The same address hears about every account, domain or website that runs into its sending limit.
 mail_queue_warn_at: 100
 mail_queue_warn_to: info@majorlabel.nl
 

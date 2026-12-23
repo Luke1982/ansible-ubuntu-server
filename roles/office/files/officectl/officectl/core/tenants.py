@@ -219,13 +219,14 @@ index  {{
 extprocessor {php.processor(user)}  {{
   type                    lsapi
   address                 {php.socket(user)}
-  maxConns                {config.php_children}
+  maxConns                {openlitespeed.connections_per_worker(config.php_children, read(config))}
   env                     PHP_LSAPI_CHILDREN={config.php_children}
   env                     PHP_INI_SCAN_DIR={php.scan_dir(config, user)}
   env                     LSAPI_AVOID_FORK=200M
   initTimeout             60
   retryTimeout            0
   persistConn             1
+  pcKeepAliveTimeout      {openlitespeed.PHP_IDLE_SECONDS}
   respBuffer              0
   autoStart               1
   path                    {config.lsphp()}

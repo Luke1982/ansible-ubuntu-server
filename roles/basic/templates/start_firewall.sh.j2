@@ -55,6 +55,13 @@ iptables -A INPUT -p tcp -m tcp --dport 20 -m conntrack --ctstate NEW,ESTABLISHE
 # Following rules opens everything above port 5000 for FTP traffic after connection is established
 iptables -A INPUT -p tcp -m tcp --sport 5000: --dport 5000: -m conntrack --ctstate ESTABLISHED -j ACCEPT
 
+{% if zabbix_server | length > 0 %}
+# Zabbix agent: only the Zabbix server may ask it anything (zabbix_server in the inventory file).
+{% for server in zabbix_server.split(',') | map('trim') | reject('equalto', '') %}
+$IPT -A INPUT -p tcp --dport 10050 -s {{ server }} -m state --state NEW,ESTABLISHED -j ACCEPT
+{% endfor %}
+
+{% endif %}
 # Rules of other roles, like the mail role's: the files in /etc/firewall.d. An "if", so that without any the
 # script still ends well and the firewall service doesn't count as failed.
 for rules in /etc/firewall.d/*.sh

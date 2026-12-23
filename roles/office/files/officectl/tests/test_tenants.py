@@ -80,10 +80,14 @@ def test_a_name_another_site_already_answers_for_is_reported(config):
 
 
 def test_its_settings_give_it_a_php_pool_of_its_own(config):
+    httpd_config = config.ols_root / "conf" / "httpd_config.conf"
+    httpd_config.write_text("httpdWorkers              8\n" + httpd_config.read_text())
     text = tenants.settings(config, tenants.of(config, "acme"), False)
     assert "extprocessor ncacme-php" in text
     assert "uds://tmp/lshttpd/ncacme-php.sock" in text
-    assert "PHP_LSAPI_CHILDREN=10" in text
+    # 8 workers with 6 connections each hold 48 of the 50 processes at most, and an idle one is closed.
+    assert "maxConns                6\n" in text and "PHP_LSAPI_CHILDREN=50" in text
+    assert "pcKeepAliveTimeout      10\n" in text
     assert f"path                    {config.lsphp()}" in text
 
 

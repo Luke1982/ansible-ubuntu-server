@@ -12,6 +12,9 @@ phpmyadmin_host: "pma.{{ hostname }}"
 # user it runs as: OpenLiteSpeed's own, which needs to write phpMyAdmin's
 # temporary directory.
 phpmyadmin_lsphp: "{{ ols_root }}/lsphp83/bin/lsphp"
+# How much memory its PHP may take before OpenLiteSpeed slows it down (soft) and stops it (hard).
+phpmyadmin_memory_soft: 512M
+phpmyadmin_memory_hard: 640M
 phpmyadmin_user: nobody
 phpmyadmin_group: nogroup
 

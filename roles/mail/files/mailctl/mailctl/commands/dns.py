@@ -126,7 +126,7 @@ def try_a_change(session: Session, zone_name: str) -> bool:
     "Internal error occurred", and without this that only comes out when a publish by hand has already been
     agreed to and half the work after it is waiting on records that were never saved.
     """
-    client = transip.Client(transip_credentials(session), hostname=session.config.hostname, read_only=False)
+    client = transip_client(session, read_only=False)
     entry = zone.Entry(TRY_NAME, TRY_EXPIRE, "TXT", "mailctl write test")
     with ui.console.status("Trying whether TransIP takes a change…"):
         try:
@@ -168,7 +168,7 @@ def _one_expire_per_record_set(change: "ZoneChange", yes: bool) -> "ZoneChange":
 
 @dataclass(frozen=True)
 class ZoneChange:
-    client: transip.Client
+    client: transip.Accounts
     zone: str  # the domain's own zone at TransIP, or a parent domain's
     entries: list[zone.Entry]  # as read
     plan: zone.Plan
@@ -176,7 +176,7 @@ class ZoneChange:
 
 def read_zone(session: Session, domain: str, records: list[DnsRecord], *, read_only: bool) -> ZoneChange:
     """What publishing the records at TransIP changes. Asks for the TransIP login in a terminal when there is none."""
-    client = transip.Client(transip_credentials(session), hostname=session.config.hostname, read_only=read_only)
+    client = transip_client(session, read_only=read_only)
     with ui.console.status("Reading the DNS records at TransIP…"):
         zone_name, entries = find_zone(client, domain)
         nameservers = client.nameservers(zone_name)
@@ -223,11 +223,13 @@ def public_ips(host: str) -> set[IPAddress]:
 
 @app.command()
 def credentials(login: Login = None, key_stdin: KeyStdin = False) -> None:
-    """Enter the login and key mailctl uses for TransIP, or replace them.
+    """Enter a TransIP login and key: the first one, another account's, or a new key for one already saved.
 
-    Make a key pair in TransIP's control panel, under the API settings of your account, and put this server's
+    Make a key pair in TransIP's control panel, under the API settings of the account, and put this server's
     addresses on its whitelist. mailctl checks that TransIP accepts them before it saves them, readable only by root.
-    'dns publish' asks for them the first time too.
+    A domain in another TransIP account needs that account's login too: each domain is published with the account
+    it is in. 'dns publish' asks for the first one too. domainctl uses the same logins; see and remove them with
+    domainctl dns accounts and domainctl dns forget.
 
     [dim]Example:[/] mailctl dns credentials
     [dim]In a script:[/] mailctl dns credentials --login myaccount --key-stdin < transip.key
@@ -236,22 +238,25 @@ def credentials(login: Login = None, key_stdin: KeyStdin = False) -> None:
         _enter_credentials(session, login, key_stdin)
 
 
-def transip_credentials(session: Session) -> transip.Credentials:
-    """The saved TransIP login and key; in a terminal they're asked for when there are none yet."""
-    saved = transip.saved_credentials(session.config)
-    if saved:
-        return saved
+def transip_client(session: Session, read_only: bool) -> transip.Accounts:
+    """Every saved TransIP login, used as one: each domain is read and changed with the account it is in. In a
+    terminal a login is asked for when there is none yet."""
+    found = transip.accounts(session.config, read_only=read_only)
+    if found:
+        return found
     if not ui.interactive():
         raise MailctlError("mailctl has no TransIP login and key yet.",
                            hint="Enter them with: mailctl dns credentials --login LOGIN --key-stdin < transip.key")
     ui.warn("mailctl has no TransIP login and key yet.")
-    return _enter_credentials(session, None, False)
+    _enter_credentials(session, None, False)
+    return transip.accounts(session.config, read_only=read_only)
 
 
 def _enter_credentials(session: Session, login: str | None, key_stdin: bool) -> transip.Credentials:
+    before = [account.login for account in transip.saved_accounts(session.config)]
     if ui.interactive():
         _explain_key_pair()
-    login = ui.ask("TransIP login", login, "--login").strip()
+    login = transip.login_name(ui.ask("TransIP login", login, "--login"))
     if ui.interactive():
         key = ui.ask_secret_lines("Paste the private key (it isn't shown):", "-----END")
     elif key_stdin:
@@ -261,7 +266,12 @@ def _enter_credentials(session: Session, login: str | None, key_stdin: bool) -> 
                            hint="Pipe it in with --key-stdin, or run mailctl in a terminal to be asked.")
     with ui.console.status("Logging in to TransIP…"):
         saved = transip.save_credentials(session.config, login, key)
-    ui.success(f"TransIP accepts the key. mailctl logs in as {login} from now on.")
+    if login in before:
+        ui.success(f"TransIP accepts the key. It replaces the one {login} had.")
+    elif before:
+        ui.success(f"TransIP accepts the key. The domains in the account {login} are published with it from now on.")
+    else:
+        ui.success(f"TransIP accepts the key. mailctl logs in as {login} from now on.")
     if saved.global_key:
         ui.note("The key isn't limited to the addresses on the whitelist, so mailctl asks for tokens that work anywhere.")
     return saved
@@ -277,7 +287,7 @@ def _explain_key_pair() -> None:
             f"server's addresses on its whitelist{addresses}.")
 
 
-def find_zone(client: transip.Client, domain: str) -> tuple[str, list[zone.Entry]]:
+def find_zone(client: transip.Client | transip.Accounts, domain: str) -> tuple[str, list[zone.Entry]]:
     """The zone at TransIP that holds the domain's records: the domain's own, or else the nearest parent domain's."""
     labels = domain.split(".")
     for start in range(len(labels) - 1):
@@ -286,8 +296,9 @@ def find_zone(client: transip.Client, domain: str) -> tuple[str, list[zone.Entry
             return name, client.dns_entries(name)
         except transip.NotInAccount:
             continue
-    raise transip.NotInAccount(f"{domain} isn't in the TransIP account {client.login}.",
-                               hint=f"See the records to publish by hand with: mailctl dns show {domain}")
+    raise transip.NotInAccount(f"{domain} isn't in {client.named}.",
+                               hint=f"See the records to publish by hand with: mailctl dns show {domain}. If it is in "
+                                    f"another TransIP account, add that login with: mailctl dns credentials")
 
 
 def _records_to_publish(session: Session, domain: str) -> list[DnsRecord]:

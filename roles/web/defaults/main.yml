@@ -29,17 +29,37 @@ lsphp_tuning_dir: "{{ lsphp_ini_dir }}/main-pool.d"
 # versions of OpenLiteSpeed write it as "extprocessor".
 lsphp_block: 'ext[pP]rocessor[ \t]+lsphp[ \t]*\{'
 
-# How many pages the sites' PHP may serve at once: five per core, and no more than half the machine's memory
-# would hold with every one of them at the memory_limit below, but never fewer than four, since a server that
-# serves nothing is worse than one that is slow. OpenLiteSpeed is installed with room for a handful, which is
-# too few for a server full of sites.
-lsphp_children_per_cpu: 5
+# How many workers OpenLiteSpeed itself runs: one per core, at most 8. That is what it picks on its own when
+# httpd_config.conf doesn't say (its source caps the processor count at 8); the playbook writes it down, so the
+# sums below are about the number that really runs.
+ols_workers: "{{ [server_cpus | int, 8] | min }}"
+
+# How many PHP processes serve the sites: ten per core, and no more than half the machine's memory would hold
+# with every one of them at the memory_limit below, but never fewer than four, since a server that serves nothing
+# is worse than one that is slow. OpenLiteSpeed is installed with room for a handful, which is too few for a
+# server full of sites. A server measured by hand gets its own number in its inventory file.
+lsphp_children_per_cpu: 10
 lsphp_children_least: 4
 lsphp_memory_limit_mb: 256
 lsphp_children: >-
   {{ [ [ (server_cpus | int) * (lsphp_children_per_cpu | int),
          (server_memory_mb | int) // 2 // (lsphp_memory_limit_mb | int) ] | min,
-       lsphp_children_least | int ] | max }}
+       lsphp_children_least | int, ols_workers | int ] | max }}
+
+# How many of those processes one OpenLiteSpeed worker may hold (maxConns). Every worker keeps its own
+# connections to PHP, each with a process on the other end, so maxConns counts per worker, not for the server.
+# With maxConns as big as the whole pool, two or three busy workers between them take every process and the
+# rest have none to give a request to: it waits until OpenLiteSpeed gives up on it. So workers x maxConns may
+# never exceed lsphp_children, and this is worked out to stay under it. The price: one worker, and so roughly
+# one visitor, runs at most this many PHP requests at once, which a normal page comes nowhere near.
+lsphp_conns_per_worker: 10
+lsphp_max_conns: >-
+  {{ [ [ lsphp_conns_per_worker | int, (lsphp_children | int) // (ols_workers | int) ] | min, 1 ] | max }}
+# How long a connection to PHP stays open with nothing to do (pcKeepAliveTimeout), in seconds. OpenLiteSpeed
+# keeps it open forever when it isn't said, and the PHP process on the other end stays tied to it all that
+# time, doing nothing while counting as busy. Short enough to give those back quickly, long enough for the next
+# request of the same page to use it.
+lsphp_idle_connection_secs: 10
 # The compiled PHP of all the sites together, in memory they share. They hold over a hundred thousand PHP
 # files between them, and PHP's own 128 MB with room for 10,000 of them means the cache is thrown away and
 # everything compiled again on the next request. A machine too small for 512 MB gets an eighth of its memory.
@@ -87,3 +107,57 @@ pisignage_settings: /etc/pisignage
 # MongoDB's own packages: 9.0 is the first with any for Ubuntu 26.04. The key that signs them is in files/.
 mongodb_version: "9.0"
 mongodb_key: mongodb-server-9.asc
+
+# --- Nextcloud ---------------------------------------------------------------
+# A Nextcloud per customer, each at a domain of its own with its files in a bucket at Scaleway: "domainctl
+# nextcloud add cloud.example.nl". Off unless a server's playbook turns it on, since it needs a PHP of its own
+# and boto3, which the sites don't.
+web_nextcloud: false
+# LiteSpeed's PHP, in a version of its own: newer than the one the sites share. Its packages come from the
+# repository OpenLiteSpeed is installed from. GD, zip, XML, bcmath, GMP and sodium are built into -common.
+nextcloud_lsphp_version: "8.5"
+nextcloud_lsphp_package: "lsphp{{ nextcloud_lsphp_version | replace('.', '') }}"
+nextcloud_lsphp_modules:
+  - common
+  - curl
+  - intl
+  - imagick
+  - mysql
+  - apcu
+  - redis
+  - igbinary
+  - msgpack
+# What each Nextcloud's own pool of that PHP is given. Uploads are cut into chunks by Nextcloud itself, so the
+# upload limit is only reached by a browser that sends a file in one piece; the time limits are for the long
+# jobs occ and the background jobs run. These are what Nextcloud's administration manual recommends.
+# nextcloud_php_children is how many PHP processes one Nextcloud may have; domainctl lets each OpenLiteSpeed
+# worker hold its share of them (6 each with 8 workers), and closes a connection after 10 seconds with nothing to
+# do, so no process stays tied to one that is idle.
+nextcloud_php_children: 50
+nextcloud_php_memory_mb: 512
+nextcloud_php_upload_gb: 16
+nextcloud_php_time_limit: 3600
+nextcloud_php_opcache_mb: 256
+nextcloud_php_opcache_files: 20000
+nextcloud_php_apcu_mb: 128
+# Where "domainctl nextcloud add", "import" and "update" fetch Nextcloud from. Every release is there, with the
+# checksum that is checked before anything is unpacked.
+nextcloud_releases: https://download.nextcloud.com/server/releases
+# How often Nextcloud's background jobs run. It asks for every five minutes.
+nextcloud_cron_minutes: 5
+# Redis, which the sites use database 0 of. Every Nextcloud may share this one: its keys start with its own id.
+nextcloud_redis_database: 1
+# How a new Nextcloud reads phone numbers without a country code.
+nextcloud_phone_region: NL
+# Scaleway's object storage, where each Nextcloud has a bucket of its own, in a project of its own: the region the
+# buckets are made in (nl-ams, fr-par or pl-waw) and how its address is made from that. The key the projects are
+# made with is entered on the server with "domainctl nextcloud credentials", not here.
+# The Collabora Online on this server (the office role), which the Nextclouds open documents in: the name it is
+# reached at. Each Nextcloud domainctl keeps is let into it and gets Nextcloud Office pointed at it. Empty when
+# this server has no Collabora.
+nextcloud_office_host: ""
+nextcloud_s3_region: nl-ams
+nextcloud_s3_endpoint: "s3.{region}.scw.cloud"
+nextcloud_s3_storage_class: STANDARD
+# The group OpenLiteSpeed runs PHP as: what a Nextcloud writes is that group's too.
+web_ols_group: nogroup

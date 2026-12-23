@@ -1,5 +1,5 @@
-from dataclasses import replace
 from ipaddress import ip_address
+from pathlib import Path
 
 import pytest
 
@@ -79,6 +79,7 @@ def test_a_name_is_written_the_way_transip_writes_it(zone, name, expected):
 
 class FakeClient:
     login = "someone"
+    named = "the TransIP account someone"
 
     def __init__(self, zones, nameservers=("ns0.transip.net", "ns1.transip.nl"), changed_to=None):
         self.zones = zones
@@ -162,58 +163,185 @@ def test_waiting_gives_up_and_says_what_it_found():
     assert found.state is State.MISSING
 
 
-def test_a_different_transip_login_kept_by_mailctl_is_pointed_out(config, tmp_path, monkeypatch, capsys):
-    """Until mailctl reads the shared files, a key replaced there looks like a refusal with no reason."""
-    from domainctl.commands import dns as dns_command
-    from domainctl.session import Session
+# Domains in more than one TransIP account: each is changed with the account it is in.
 
-    shared = tmp_path / "transip"
-    shared.mkdir()
-    (shared / "transip.key").write_text("the key domainctl has")
-    (shared / "transip.json").write_text('{"login": "someone", "global_key": false}')
-    mailctl_dir = tmp_path / "mailctl"
-    mailctl_dir.mkdir()
-    (mailctl_dir / "transip.key").write_text("a newer key")
-    monkeypatch.setattr(dns_command, "MAILCTL_TRANSIP", mailctl_dir)
+class AccountClient:
+    """One TransIP account, holding some zones; what it was asked is kept."""
 
-    settings = replace(config, transip_settings=shared / "transip.json", transip_key=shared / "transip.key")
-    monkeypatch.setattr(transip, "saved_credentials", lambda access: transip.Credentials("someone", access.key))
-    dns_command.saved_or_asked(Session(settings))
-    assert "different TransIP login" in capsys.readouterr().out
+    def __init__(self, login, zones, refused=False):
+        self.login = login
+        self.named = f"the TransIP account {login}"
+        self.zones = zones
+        self.refused = refused
+        self.asked = []
+        self.saved = None
 
+    def dns_entries(self, zone):
+        return self._answer(zone, lambda: list(self.zones[zone]))
 
-def test_nothing_is_said_when_mailctl_has_the_same_login(config, tmp_path, monkeypatch, capsys):
-    from domainctl.commands import dns as dns_command
-    from domainctl.session import Session
+    def nameservers(self, zone):
+        return self._answer(zone, lambda: ["ns0.transip.net", "ns1.transip.nl"])
 
-    shared = tmp_path / "transip"
-    shared.mkdir()
-    (shared / "transip.key").write_text("the same key")
-    (shared / "transip.json").write_text('{"login": "someone", "global_key": false}')
-    mailctl_dir = tmp_path / "mailctl"
-    mailctl_dir.mkdir()
-    (mailctl_dir / "transip.key").write_text("the same key")
-    (mailctl_dir / "transip.json").write_text('{"login": "someone", "global_key": false}')
-    monkeypatch.setattr(dns_command, "MAILCTL_TRANSIP", mailctl_dir)
+    def replace_dns_entries(self, zone, entries):
+        self._answer(zone, lambda: None)
+        self.saved = (zone, tuple(entries))
 
-    settings = replace(config, transip_settings=shared / "transip.json", transip_key=shared / "transip.key")
-    monkeypatch.setattr(transip, "saved_credentials", lambda access: transip.Credentials("someone", access.key))
-    dns_command.saved_or_asked(Session(settings))
-    assert capsys.readouterr().out == ""
+    def _answer(self, zone, answer):
+        self.asked.append(zone)
+        if self.refused:
+            raise transip.LoginRefused(f"TransIP refused to log in as {self.login}")
+        if zone not in self.zones:
+            raise transip.NotInAccount(f"{zone} isn't in {self.login}")
+        return answer()
 
 
-def test_nothing_is_said_on_a_server_without_mailctl(config, tmp_path, monkeypatch, capsys):
-    from domainctl.commands import dns as dns_command
-    from domainctl.session import Session
+ACCESS = transip.Access(Path("/etc/transip/transip.json"), Path("/etc/transip/transip.key"), "web02", "domainctl")
 
-    shared = tmp_path / "transip"
-    shared.mkdir()
-    (shared / "transip.key").write_text("the key")
-    monkeypatch.setattr(dns_command, "MAILCTL_TRANSIP", tmp_path / "not-installed")
-    settings = replace(config, transip_settings=shared / "transip.json", transip_key=shared / "transip.key")
-    monkeypatch.setattr(transip, "saved_credentials", lambda access: transip.Credentials("someone", access.key))
-    dns_command.saved_or_asked(Session(settings))
-    assert capsys.readouterr().out == ""
+
+def test_a_domain_is_found_in_whichever_account_holds_it():
+    first, second = AccountClient("main", {"example.nl": []}), AccountClient("customer", {"klant.nl": []})
+    both = transip.Accounts([first, second], ACCESS)
+
+    assert dnsnames.find_zone(both, "www.klant.nl")[0] == "klant.nl"
+    assert dnsnames.find_zone(both, "www.example.nl")[0] == "example.nl"
+
+
+def test_once_found_a_domain_is_only_asked_of_its_own_account():
+    first, second = AccountClient("main", {}), AccountClient("customer", {"klant.nl": []})
+    both = transip.Accounts([first, second], ACCESS)
+    both.dns_entries("klant.nl")
+    first.asked.clear()
+
+    both.nameservers("klant.nl")
+    both.replace_dns_entries("klant.nl", ())
+
+    assert first.asked == [] and second.saved == ("klant.nl", ())
+
+
+def test_publishing_writes_to_the_account_the_domain_is_in():
+    first, second = AccountClient("main", {"example.nl": []}), AccountClient("customer", {"klant.nl": []})
+
+    dnsnames.publish(transip.Accounts([first, second], ACCESS), "klant.nl", {ip_address("81.4.127.10")})
+
+    assert first.saved is None
+    assert second.saved == ("klant.nl", (Entry("@", 3600, "A", "81.4.127.10"),))
+
+
+def test_a_refused_login_does_not_stop_the_other_accounts():
+    refused, second = AccountClient("old", {}, refused=True), AccountClient("customer", {"klant.nl": []})
+
+    assert transip.Accounts([refused, second], ACCESS).dns_entries("klant.nl") == []
+
+
+def test_a_refused_login_is_what_is_said_when_no_account_has_the_domain():
+    """The domain may well be in the account whose key is refused, so "it isn't in any account" would mislead."""
+    refused, second = AccountClient("old", {}, refused=True), AccountClient("customer", {})
+
+    with pytest.raises(transip.LoginRefused, match="old"):
+        transip.Accounts([refused, second], ACCESS).dns_entries("klant.nl")
+
+
+def test_a_domain_in_no_account_names_them_all_and_how_to_add_one():
+    both = transip.Accounts([AccountClient("main", {}), AccountClient("customer", {})], ACCESS)
+
+    with pytest.raises(transip.NotInAccount) as raised:
+        dnsnames.find_zone(both, "www.elders.nl")
+
+    assert "any of the TransIP accounts main and customer" in raised.value.message
+
+
+def test_a_domain_in_no_account_says_how_to_add_the_one_it_is_in():
+    both = transip.Accounts([AccountClient("main", {})], ACCESS)
+
+    with pytest.raises(transip.NotInAccount) as raised:
+        both.dns_entries("elders.nl")
+
+    assert "the TransIP account main" in raised.value.message
+    assert "domainctl dns credentials" in raised.value.hint
+
+
+KEY = "-----BEGIN PRIVATE KEY-----\nMIIBVAIBADANBgkqhkiG9w0BAQEFAASCAT4wggE6AgEAAkEA\n-----END PRIVATE KEY-----\n"
+
+
+@pytest.fixture
+def access(tmp_path, monkeypatch):
+    """A place for the logins, with TransIP accepting every key."""
+    monkeypatch.setattr(transip.system, "run", lambda *args, **kwargs: "")
+    monkeypatch.setattr(transip, "_accepted", lambda credentials, access, send: credentials)
+    directory = tmp_path / "transip"
+    return transip.Access(directory / "transip.json", directory / "transip.key", "web02", "domainctl")
+
+
+def test_the_first_login_goes_where_it_always_went(access):
+    saved = transip.save_credentials(access, "main", KEY)
+
+    assert saved.key == access.key and access.settings.exists()
+    assert [account.login for account in transip.saved_accounts(access)] == ["main"]
+
+
+def test_another_accounts_login_is_kept_next_to_the_first(access):
+    transip.save_credentials(access, "main", KEY)
+    saved = transip.save_credentials(access, "customer", KEY)
+
+    assert saved.key == access.accounts / "customer.key"
+    assert transip.saved_credentials(access).login == "main"
+    assert [account.login for account in transip.saved_accounts(access)] == ["main", "customer"]
+
+
+def test_entering_a_saved_login_again_replaces_its_key(access):
+    transip.save_credentials(access, "main", KEY)
+    transip.save_credentials(access, "customer", KEY)
+    transip.save_credentials(access, "customer", KEY)
+    transip.save_credentials(access, "main", KEY)
+
+    assert [account.login for account in transip.saved_accounts(access)] == ["main", "customer"]
+    assert sorted(path.name for path in access.accounts.iterdir()) == ["customer.json", "customer.key"]
+
+
+def test_forgetting_another_account_leaves_the_first(access):
+    transip.save_credentials(access, "main", KEY)
+    transip.save_credentials(access, "customer", KEY)
+
+    transip.forget(access, "customer")
+
+    assert [account.login for account in transip.saved_accounts(access)] == ["main"]
+
+
+def test_forgetting_the_first_login_puts_the_next_in_its_place(access):
+    transip.save_credentials(access, "main", KEY)
+    transip.save_credentials(access, "customer", KEY)
+    transip.save_credentials(access, "shop", KEY)
+
+    transip.forget(access, "main")
+
+    assert transip.saved_credentials(access).login == "customer"
+    assert [account.login for account in transip.saved_accounts(access)] == ["customer", "shop"]
+
+
+def test_forgetting_the_only_login_leaves_none(access):
+    transip.save_credentials(access, "main", KEY)
+
+    transip.forget(access, "main")
+
+    assert transip.saved_accounts(access) == [] and transip.accounts(access, read_only=True) is None
+
+
+def test_a_login_that_is_not_saved_cannot_be_forgotten(access):
+    with pytest.raises(CtlError, match="no TransIP login nobody"):
+        transip.forget(access, "nobody")
+
+
+@pytest.mark.parametrize("login", ["../etc/passwd", "", "a b", ".hidden"])
+def test_a_login_that_could_not_be_a_file_name_is_refused(access, login):
+    with pytest.raises(CtlError, match="isn't a TransIP login"):
+        transip.save_credentials(access, login, KEY)
+
+
+def test_every_saved_login_becomes_a_client(access):
+    transip.save_credentials(access, "main", KEY)
+    transip.save_credentials(access, "customer", KEY)
+
+    assert transip.accounts(access, read_only=True).logins == ("main", "customer")
 
 
 # Moving a site: the name still points at the old server, and the DNS move is the last step.

@@ -12,7 +12,7 @@ from ..core.dns_check import IPAddress, Resolver
 from ..core.errors import MailctlError
 from ..core.webmail import Outcome, State
 from ..session import Session, open_session
-from .dns import ZoneChange, find_zone, save_zone_change, transip_credentials
+from .dns import ZoneChange, find_zone, save_zone_change, transip_client
 from .shared import group
 
 app = group("Keep the webmail sites at webmail.DOMAIN in step with the mail domains.")
@@ -132,11 +132,11 @@ def _publish_missing_records(session: Session, mail_domains: list[str], server_i
     if not ips:
         ui.warn("This server has no public address, so no webmail records are published.")
         return {}
-    if not transip.saved_credentials(session.config) and not ui.interactive():
+    if not transip.saved_accounts(session.config) and not ui.interactive():
         ui.note("mailctl has no TransIP login, so it doesn't publish webmail records. "
                 "Enter it with: mailctl dns credentials")
         return {}
-    client = transip.Client(transip_credentials(session), hostname=session.config.hostname, read_only=False)
+    client = transip_client(session, read_only=False)
     published: dict[str, str] = {}  # name: its zone at TransIP
     for domain in sorted({domain.lower() for domain in mail_domains}):
         name = webmail.host(domain)

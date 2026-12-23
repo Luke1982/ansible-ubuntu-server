@@ -1,0 +1,93 @@
+# {{ ansible_managed }}
+# The settings of Zabbix's web interface at {{ zabbix_host }}. OpenLiteSpeed's listeners and its other sites are
+# set up by hand in WebAdmin; the zabbix role puts this site in its config (pmasite.py, from the db role) and
+# writes this file, where WebAdmin keeps a site's settings, so WebAdmin shows it like any other.
+docRoot                   {{ zabbix_frontend_root }}/
+enableGzip                1
+{% if zabbix_certificate_live %}
+
+# The site's own certificate, which certbot got through the site itself.
+vhssl  {
+  keyFile                 {{ zabbix_certificate_live }}/privkey.pem
+  certFile                {{ zabbix_certificate_live }}/fullchain.pem
+  certChain               1
+}
+{% endif %}
+
+errorlog  {
+  useServer               1
+}
+
+index  {
+  useServer               0
+  autoIndex               0
+  indexFiles              index.php
+}
+
+# LiteSpeed's PHP runs the web interface, as OpenLiteSpeed's own user: the site has no user of its own
+# (setUIDMode 0 in the server config). A handful of people use it: two requests at once per OpenLiteSpeed worker,
+# which keeps its own connections, and processes for all of them, so no worker waits for another's. Like the
+# sites' PHP it closes a connection after a few seconds with nothing to do, so no process stays tied to it.
+extprocessor zabbix-php  {
+  type                    lsapi
+  address                 uds://tmp/lshttpd/zabbix.sock
+  maxConns                2
+  env                     PHP_LSAPI_CHILDREN={{ 2 * (zabbix_ols_workers | int) }}
+  env                     {{ zabbix_php_environment }}
+  initTimeout             60
+  retryTimeout            0
+  persistConn             1
+  pcKeepAliveTimeout      10
+  respBuffer              0
+  autoStart               1
+  path                    {{ zabbix_lsphp_dir }}/bin/lsphp
+  backlog                 100
+  instances               1
+  memSoftLimit            0
+  memHardLimit            0
+}
+
+scripthandler  {
+  add                     lsapi:zabbix-php php
+}
+
+# Passwords travel with every request, so the site is only offered over HTTPS. Let's Encrypt's challenges stay
+# on HTTP, for a certificate of its own: without one the site uses the certificate of the HTTPS listener.
+rewrite  {
+  enable                  1
+  rules                   <<<END_rules
+RewriteCond %{HTTPS} !on
+RewriteCond %{REQUEST_URI} !^/\.well-known/acme-challenge/
+RewriteRule ^ https://{{ zabbix_host }}%{REQUEST_URI} [R=301,L]
+  END_rules
+}
+
+# Let's Encrypt's challenges, for the site's own certificate, from a directory of their own: the web interface's
+# directory is the package's.
+context /.well-known/acme-challenge/  {
+  location                {{ zabbix_acme_root }}/.well-known/acme-challenge/
+  allowBrowse             1
+}
+
+# The web interface's own directories, which hold its settings and code but no page: the package's Apache
+# configuration keeps them shut as well.
+context /conf/  {
+  allowBrowse             0
+}
+
+context /app/  {
+  allowBrowse             0
+}
+
+context /include/  {
+  allowBrowse             0
+}
+
+context /local/  {
+  allowBrowse             0
+}
+
+# LiteSpeed's page cache stays off, so one person's pages are never served to another.
+module cache  {
+  ls_enabled              0
+}

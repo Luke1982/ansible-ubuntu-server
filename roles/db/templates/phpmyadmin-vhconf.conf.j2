@@ -40,8 +40,8 @@ extprocessor phpmyadmin-php  {
   path                    {{ phpmyadmin_lsphp }}
   backlog                 100
   instances               1
-  memSoftLimit            512M
-  memHardLimit            640M
+  memSoftLimit            {{ phpmyadmin_memory_soft }}
+  memHardLimit            {{ phpmyadmin_memory_hard }}
 }
 
 scripthandler  {

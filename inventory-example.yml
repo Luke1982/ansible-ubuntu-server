@@ -57,6 +57,13 @@ all:
       # private key from the server. See "Backups to the NAS" in the README.
       # nas_backup_key: "ssh-ed25519 AAAA... nasbackup@web01.example.com"
 
+      # --- Zabbix (only if a Zabbix server watches this server) -------------
+      # The Zabbix server's address. With it, the playbook installs Zabbix
+      # agent 2 and opens port 10050 to that address alone; without it, none of
+      # that happens. Make the host in the Zabbix frontend under this server's
+      # hostname, with the template "Linux by Zabbix agent".
+      # zabbix_server: 203.0.113.20
+
       # --- How big this machine is (only when it reports it wrong) ------------
       # The number of cores and the amount of memory decide how many PHP
       # processes serve the sites, how much compiled PHP is held in memory and

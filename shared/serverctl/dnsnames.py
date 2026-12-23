@@ -80,8 +80,8 @@ def publishable_ips(server_ips: set[IPAddress]) -> set[IPAddress]:
     return {ip for ip in public if ip.version == 4} or public
 
 
-def find_zone(client: transip.Client, name: str) -> tuple[str, list[Entry]]:
-    """The zone at TransIP holding the name's records: its own domain, or the nearest parent in the account."""
+def find_zone(client: transip.Client | transip.Accounts, name: str) -> tuple[str, list[Entry]]:
+    """The zone at TransIP holding the name's records: its own domain, or the nearest parent in an account."""
     labels = name.split(".")
     for start in range(len(labels) - 1):
         zone = ".".join(labels[start:])
@@ -89,8 +89,9 @@ def find_zone(client: transip.Client, name: str) -> tuple[str, list[Entry]]:
             return zone, client.dns_entries(zone)
         except transip.NotInAccount:
             continue
-    raise transip.NotInAccount(f"{name} isn't in the TransIP account {client.login}.",
-                               hint="Publish its A record where its DNS is managed, then run the command again.")
+    raise transip.NotInAccount(f"{name} isn't in {client.named}.",
+                               hint="Publish its A record where its DNS is managed, then run the command again. "
+                                    "If it is in another TransIP account, add that account's login first.")
 
 
 def _expire_at(entries: list[Entry], inside: str) -> int:
@@ -104,7 +105,8 @@ def relative(zone: str, name: str) -> str:
     return "@" if name.lower() == zone.lower() else name.lower().removesuffix(f".{zone.lower()}")
 
 
-def publish(client: transip.Client, name: str, ips: set[IPAddress]) -> tuple[str, tuple[Entry, ...]]:
+def publish(client: transip.Client | transip.Accounts, name: str,
+            ips: set[IPAddress]) -> tuple[str, tuple[Entry, ...]]:
     """Adds A and AAAA records for the name, pointing here. Returns the zone and the entries added.
 
     Only a name with no address record at all is published: replacing one that points elsewhere would take
@@ -129,7 +131,8 @@ def publish(client: transip.Client, name: str, ips: set[IPAddress]) -> tuple[str
     return zone, added
 
 
-def repoint(client: transip.Client, name: str, ips: set[IPAddress]) -> tuple[str, tuple[Entry, ...], tuple[Entry, ...]]:
+def repoint(client: transip.Client | transip.Accounts, name: str,
+            ips: set[IPAddress]) -> tuple[str, tuple[Entry, ...], tuple[Entry, ...]]:
     """Points a name that points elsewhere at this server, and takes its old address records away.
 
     This is the DNS move of a site: visitors go to this server as soon as the old record has expired. Nothing

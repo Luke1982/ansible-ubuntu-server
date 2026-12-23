@@ -1,0 +1,5 @@
+# {{ ansible_managed }}; /usr/local/bin/start_firewall.sh reads it.
+# The agents of the other servers this Zabbix server watches send it their figures on port 10051 (active checks).
+{% for server in zabbix_monitored_servers %}
+$IPT -A INPUT -p tcp --dport 10051 -s {{ server }} -m state --state NEW,ESTABLISHED -j ACCEPT
+{% endfor %}

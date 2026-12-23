@@ -1,0 +1,32 @@
+---
+# Zabbix agent 2, which the Zabbix server in zabbix_server asks for this server's figures (passive checks, on
+# port 10050, which the firewall opens to that server alone) and which sends it the ones it is told to collect
+# itself (active checks, out to port 10051). The host is made in the Zabbix frontend, under zabbix_hostname.
+
+- name: Install the Zabbix agent
+  apt:
+    pkg:
+      - zabbix-agent2
+    state: present
+
+# Three lines of the package's own config, changed where they are; the rest is left the way the package wrote it,
+# so its plugin settings keep working.
+- name: Tell the Zabbix agent which server it answers to, and its name there
+  lineinfile:
+    path: /etc/zabbix/zabbix_agent2.conf
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}={{ item.value }}"
+    insertafter: "^# {{ item.key }}="
+  loop:
+    - { key: Server, value: "{{ zabbix_server }}" }
+    - { key: ServerActive, value: "{{ zabbix_server }}" }
+    - { key: Hostname, value: "{{ zabbix_hostname }}" }
+  loop_control:
+    label: "{{ item.key }}"
+  notify: restart zabbix agent
+
+- name: Start the Zabbix agent, now and at boot
+  service:
+    name: zabbix-agent2
+    enabled: yes
+    state: started

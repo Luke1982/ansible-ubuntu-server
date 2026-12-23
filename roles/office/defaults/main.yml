@@ -54,8 +54,11 @@ office_lsphp_modules:
 # What each Nextcloud's own pool of that PHP is given. Uploads are cut into
 # chunks by Nextcloud itself, so the upload limit is only reached by a browser
 # that sends a file in one piece; the time limits are for the long jobs occ and
-# the background jobs run.
-office_php_children: 10
+# the background jobs run. office_php_children is how many PHP processes one
+# Nextcloud may have; officectl lets each OpenLiteSpeed worker hold its share
+# of them (6 each with 8 workers), and closes a connection after 10 seconds with
+# nothing to do, so no process stays tied to one that is idle.
+office_php_children: 50
 office_php_memory_mb: 512
 office_php_upload_gb: 16
 office_php_time_limit: 3600

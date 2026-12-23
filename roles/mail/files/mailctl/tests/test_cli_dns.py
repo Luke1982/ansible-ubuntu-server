@@ -124,11 +124,22 @@ def test_dns_publish_asks_for_the_credentials_the_first_time(mailctl, transip_zo
     assert "has no TransIP login" not in mailctl.ok("dns", "publish", "example.nl", "--dry-run")
 
 
-def test_dns_credentials_in_a_terminal_replaces_them(mailctl, transip_account, terminal, pasted_key, db_config):
+def test_dns_credentials_of_another_account_are_kept_next_to_the_first(mailctl, transip_account, terminal,
+                                                                       pasted_key, db_config):
     output = mailctl.ok("dns", "credentials", stdin="other-account\n")
 
-    assert "mailctl logs in as other-account from now on" in output
-    assert json.loads(db_config.transip_settings.read_text())["login"] == "other-account"
+    assert "The domains in the account other-account are published with it from now on" in output
+    assert json.loads(db_config.transip_settings.read_text())["login"] == "mailadmin"
+    accounts = db_config.transip_settings.parent / "accounts"
+    assert json.loads((accounts / "other-account.json").read_text())["login"] == "other-account"
+    assert (accounts / "other-account.key").exists()
+
+
+def test_dns_credentials_of_a_saved_login_replace_its_key(mailctl, transip_account, terminal, pasted_key, db_config):
+    output = mailctl.ok("dns", "credentials", stdin="mailadmin\n")
+
+    assert "It replaces the one mailadmin had" in output
+    assert not (db_config.transip_settings.parent / "accounts").exists()
 
 
 def test_dns_credentials_notes_a_key_that_works_from_anywhere(mailctl, transip_zone, transip_key_pair):

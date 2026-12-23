@@ -30,12 +30,20 @@
       - fail2ban
     state: present
 
-# The jails themselves are the web and mail roles'; this is the one setting that holds for all of them.
+# The jails themselves are the web and mail roles'; this is the one setting that holds for all of them. fail2ban
+# reads jail.d in alphabetical order and the last [DEFAULT] wins, so the file sorts last: an ignoreip set by hand
+# in zz-ignoreip.conf is replaced by this one, which has the inventory's addresses.
 - name: Set the addresses fail2ban never bans
   template:
     src: fail2ban-ignoreip.conf.j2
-    dest: /etc/fail2ban/jail.d/ignoreip.conf
+    dest: /etc/fail2ban/jail.d/zz-ignoreip.conf
     mode: 0644
     owner: root
     group: root
+  notify: restart fail2ban
+
+- name: Remove the file those addresses were in before
+  file:
+    path: /etc/fail2ban/jail.d/ignoreip.conf
+    state: absent
   notify: restart fail2ban

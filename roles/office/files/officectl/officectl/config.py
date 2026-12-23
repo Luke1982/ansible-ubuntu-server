@@ -53,7 +53,9 @@ class Config:
     # LiteSpeed's PHP that runs Nextcloud: a version of its own, newer than the one the web sites share.
     php_package: str = "lsphp85"
     php_version: str = "8.5"
-    php_children: int = 10  # pages one Nextcloud may serve at once
+    # The PHP processes one Nextcloud may have. Each OpenLiteSpeed worker may hold its share of them (maxConns),
+    # worked out from the number of workers in httpd_config.conf.
+    php_children: int = 50
     # What that PHP is given per Nextcloud. Uploads are resumed in chunks, so the limit is only reached by a
     # browser that doesn't; the time limits are for the long jobs occ and cron.php run.
     php_memory_mb: int = 512
@@ -137,7 +139,8 @@ class Config:
         return f"{self.mail_from}@{self.mail_domain or self.office_host.partition('.')[2] or self.office_host}"
 
     def transip_access(self) -> Access:
-        return Access(self.transip_settings, self.transip_key, self.hostname, TOOL)
+        return Access(self.transip_settings, self.transip_key, self.hostname, TOOL,
+                      entered_with="domainctl dns credentials")
 
 
 def load(path: Path | None = None) -> Config:

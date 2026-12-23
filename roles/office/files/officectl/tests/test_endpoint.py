@@ -52,6 +52,12 @@ def test_its_settings_let_a_document_be_edited_over_a_websocket(config):
     assert "websocket /cool/" in endpoint.settings(config, False)
 
 
+def test_its_settings_hand_the_other_cool_requests_to_coolwsd_too(config):
+    # Without a context of its own, a paste's /cool/clipboard request gets OpenLiteSpeed's 404.
+    text = endpoint.settings(config, False)
+    assert re.search(r"context /cool/\s+\{\s+type\s+proxy\s+handler\s+coolwsd", text)
+
+
 def test_its_settings_leave_the_challenge_folder_on_plain_http(config):
     text = endpoint.settings(config, False)
     assert "context /.well-known/acme-challenge/" in text
