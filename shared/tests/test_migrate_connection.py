@@ -365,3 +365,27 @@ def test_a_migratectl_of_another_release_beside_this_file_is_not_used(tmp_path):
     other.write_text("PROTOCOL_VERSION = %d\n" % (migrate.PROTOCOL_VERSION - 1))
     assert migrate.own_migratectl(str(other)) is None
     assert migrate.own_migratectl(str(tmp_path / "missing.py")) is None
+
+
+def test_a_refused_key_is_waited_for_at_a_terminal_and_tried_again(fake_ssh, tmp_path, capsys, monkeypatch):
+    (tmp_path / "migrate_key.pub").write_text("ssh-ed25519 AAAAkey migrate\n")
+    (tmp_path / "migrate_key").write_text("private")
+    refused = (255, "", "Warning: Permanently added 'new.example.nl' (ECDSA) to the list of known hosts.\r\n"
+                        "ansible@new.example.nl: Permission denied (publickey).\n")
+    hello = json.dumps({"ok": True, "version": migrate.PROTOCOL_VERSION, "server": "new"})
+    fake_ssh.replies = [refused, refused, (0, hello, "")]
+    monkeypatch.setattr(migrate, "own_migratectl", lambda path=None: None)
+    answer = migrate._connect(_connection(tmp_path), "new.example.nl", typed=lambda prompt: "", terminal=True)
+    said = capsys.readouterr().out
+    assert answer["server"] == "new" and len(fake_ssh.commands) == 3
+    assert said.count("ssh-ed25519 AAAAkey migrate") == 1  # shown once, and pointed back to after that
+    assert "Permanently added" not in said
+
+
+def test_without_a_terminal_a_refused_key_still_stops(fake_ssh, tmp_path):
+    (tmp_path / "migrate_key.pub").write_text("ssh-ed25519 AAAAkey migrate\n")
+    (tmp_path / "migrate_key").write_text("private")
+    fake_ssh.replies = [(255, "", "ansible@new.example.nl: Permission denied (publickey).\n")]
+    with pytest.raises(migrate.Stopped) as stopped:
+        migrate._connect(_connection(tmp_path), "new.example.nl", terminal=False)
+    assert "ssh-ed25519 AAAAkey migrate" in stopped.value.message

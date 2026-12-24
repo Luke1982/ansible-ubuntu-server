@@ -22,7 +22,7 @@ import tempfile
 import time
 import unicodedata
 
-PROTOCOL_VERSION = 17  # it goes up with every change to the requests or the answers; migrate.py refuses another
+PROTOCOL_VERSION = 18  # it goes up with every change to the requests or the answers; migrate.py refuses another
 TOOLS = ("mailctl", "domainctl")
 LIST_TIMEOUT = 60
 # OpenLiteSpeed's own PHP, where the web role installs it, for a server that has no php on the path at all.
@@ -217,9 +217,34 @@ def _signage_state(item, cache):
     return "new", f"There is no piSignage server for {domain} on this server yet."
 
 
+def _nextclouds(cache):
+    """The Nextclouds here, as domainctl lists them: name, domain, version, certificate."""
+    if "nextclouds" not in cache:
+        cache["nextclouds"] = _table_rows(["domainctl", "nextcloud", "list"], "Nextclouds", by_column=True)
+    return cache["nextclouds"]
+
+
+def _nextcloud_state(item, cache):
+    """Whether this name's Nextcloud is here. It is not a site in domainctl's list of sites either."""
+    domain, user = _text(item, "name"), _text(item, "user")
+    for row in _nextclouds(cache):
+        if row[0] == user or (len(row) > 1 and row[1] == domain):
+            return "exists", f"The Nextcloud of {domain} is already here."
+    return "new", f"There is no Nextcloud for {domain} on this server yet."
+
+
+def _empty_here(user):
+    """Whether the site's web root is there and holds nothing but what domainctl puts in a new one: a site that
+    was set up here by hand before it was moved, and that is still waiting for its files."""
+    docroot = _docroot(user)
+    return os.path.isdir(docroot) and not _files_in(docroot)
+
+
 def _site_state(item, cache):
     if item.get("signage"):
         return _signage_state(item, cache)
+    if item.get("nextcloud"):
+        return _nextcloud_state(item, cache)
     domain, user = _text(item, "name"), _text(item, "user")
     for row in _sites(cache):
         if row[1:2] == ["–"]:
@@ -227,6 +252,9 @@ def _site_state(item, cache):
         served = [row[1], *re.findall(r"[^\s,]+", row[2])] if len(row) > 2 else row[1:2]
         if row[0] == user:
             if domain in served[:1]:
+                if _empty_here(user):
+                    return "new", (f"The site {domain} is set up here, but empty: {_docroot(user)} holds nothing "
+                                   f"but domainctl's placeholder. Its files and database are still to come.")
                 return "exists", f"The site {domain} is already here."
             return "refused", f"The user {user} already serves another site here. Use another user name."
         if domain in served:
@@ -801,8 +829,11 @@ def point_dns(request):
     domain = domain.strip().lower() if isinstance(domain, str) else ""
     if len(domain) > 253 or not _DOMAIN.fullmatch(domain):
         return {"ok": False, "error": f"{domain!r} isn't a valid domain name."}
+    # A Nextcloud is finished by its own command, which moves its DNS the same way and gets its certificate.
+    command = ["domainctl", "nextcloud", "add", domain, "--yes"] if request.get("nextcloud") is True else \
+        ["domainctl", "add", domain, "--yes"]
     try:
-        text = _run(["domainctl", "add", domain, "--yes"], f"Moving the DNS of {domain} and finishing the site",
+        text = _run(command, f"Moving the DNS of {domain} and finishing the site",
                     timeout=DNS_TIMEOUT, env=dict(os.environ, COLUMNS="80"))
     except Failed as error:
         return {"ok": False, "error": str(error)}
@@ -1608,7 +1639,31 @@ def answer(request):
         return {"ok": False, "error": f"That request failed: {error}"}
 
 
+# Run by hand. A person who types `migratectl` at a terminal is told what it is, instead of getting a cursor that
+# waits for JSON and a traceback when they press Ctrl+C. The old server never gives it a terminal (ssh without -t).
+BY_HAND = (
+    "migratectl is the new server's half of a migration. The old server runs it over SSH and talks to it in JSON;\n"
+    "it does nothing on its own.\n"
+    "\n"
+    "To move a server over to this one, run this as root on the old server:  python3 migrate.py\n"
+    "(see \"Moving a server over\" in the README).\n"
+    "\n"
+    "To ask it something yourself, send it a line:  echo '{\"request\": \"hello\"}' | migratectl\n"
+)
+
+
+def _typed_by_hand(stream):
+    """True when standard input is a terminal, so a person ran migratectl and no old server is talking to it."""
+    try:
+        return bool(stream.isatty())
+    except (AttributeError, ValueError):  # no isatty at all, or a stream that is already closed
+        return False
+
+
 def main():
+    if _typed_by_hand(sys.stdin):
+        sys.stderr.write(BY_HAND)
+        sys.exit(2)
     # Bytes, so a line that is not UTF-8 is answered with an error instead of ending the process.
     for raw in sys.stdin.buffer:
         if not raw.strip():
@@ -1628,4 +1683,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:  # Ctrl+C while it waits for a line: just stop, without a traceback
+        sys.exit(130)

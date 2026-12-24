@@ -56,7 +56,7 @@ LSWS_ROOT = "/usr/local/lsws"
 APACHE, NGINX, LITESPEED = "Apache", "nginx", "OpenLiteSpeed"
 # Of the talk with migratectl on the new server; both halves must come from the same release. It goes up whenever
 # the requests or the answers change, so a mismatch is found at the handshake and not in the middle of a site.
-PROTOCOL_VERSION = 17
+PROTOCOL_VERSION = 18
 KEY_NAME = "migrate_key"
 KNOWN_HOSTS_NAME = "migrate_known_hosts"
 AUTHORIZED_KEYS = "/home/ansible/.ssh/authorized_keys"
@@ -984,6 +984,7 @@ def sites(run, notes=None, sites_dir=SITES_ENABLED, sizes=None, nginx_dir=None, 
     for site in vhosts:
         _look_for_wordpress(site, sizes)
         _look_for_signage(site, running)
+        _look_for_nextcloud(site)
         # A name that only sends visitors elsewhere has no files to find, so files that aren't there are not a
         # problem with it: the rules are the whole site, and they are what moves.
         if redirect_only(site) and site["problem"] in (None, NO_DOCROOT):
@@ -1425,6 +1426,8 @@ class Connection(object):
                           % (code, " The server said: %s" % err if err else ""))
 
     def _answer(self, code, out, err):
+        # ssh says so every time it meets a server for the first time, which is no part of what went wrong.
+        err = re.sub(r"Warning: Permanently added .*? to the list of known hosts\.\s*", "", err)
         said = " The server said: %s" % err if err else ""
         low = err.lower()
         if code != 0:
@@ -1470,14 +1473,16 @@ def check(connection, show_key=True):
         if not problem.refused:
             raise
         if not show_key:
-            raise Stopped("%s Add the key shown above, as one line, to %s on the new server (%s@%s), then run me "
-                          "again." % (problem.message.strip(), AUTHORIZED_KEYS, connection.user, connection.host))
+            raise Stopped("%s Add the key shown above, as one line, to %s on the new server (%s@%s)."
+                          % (problem.message.strip(), AUTHORIZED_KEYS, connection.user, connection.host),
+                          refused=True)
         try:
             key = own_key(os.path.dirname(connection.key))
         except Stopped:
             key = "(I couldn't read the key; run me again to make it)"
-        raise Stopped("%s Add this key, as one line, to %s on the new server (%s@%s), then run me again:\n\n%s\n"
-                      % (problem.message.strip(), AUTHORIZED_KEYS, connection.user, connection.host, key))
+        raise Stopped("%s Add this key, as one line, to %s on the new server (%s@%s):\n\n%s\n"
+                      % (problem.message.strip(), AUTHORIZED_KEYS, connection.user, connection.host, key),
+                      refused=True)
     if not answer.get("ok"):
         raise Stopped("The new server did not accept the first check: %s" % (answer.get("error") or "no reason given"))
     version = answer.get("version")
@@ -2241,6 +2246,10 @@ def _item_word(item, status, notes):
             there, here = _mail_there(detail), _mail_here(item)
             return DONE if there and sum(there) >= sum(here) else PART
         return DONE if moved and state is None else TO_DO
+    if item.get("nextcloud_job"):
+        return None  # the Nextcloud's own job: the new one gets one of its own, so it is only said
+    if item.get("nextcloud"):
+        return DONE if state == "exists" else NEXTCLOUD
     if item.get("signage"):
         # An application behind a name, not a website: the only thing that moves it is g on the customer's
         # screen, so it never reads as a site waiting to be copied, nor as work nobody can do.
@@ -2292,9 +2301,11 @@ class Customer(object):
             return DONE
         if all(word == SIGNAGE for word in words):
             return SIGNAGE
+        if all(word == NEXTCLOUD for word in words):
+            return NEXTCLOUD
         if all(word == FILES for word in words):
             return FILES
-        if all(word in (BY_HAND, SIGNAGE, FILES) for word in words):
+        if all(word in (BY_HAND, SIGNAGE, FILES, NEXTCLOUD) for word in words):
             return BY_HAND
         if any(word in (DONE, PART) for word in words):
             return PART
@@ -2435,6 +2446,8 @@ def next_step(row):
             # Before its DNS, not after: moving the name first would send its players at a server that hasn't
             # got the thing they talk to.
             return [], MOVE_SIGNAGE
+        if any(word == NEXTCLOUD for word in row.words["site"]):
+            return [], MOVE_NEXTCLOUD
         return [], (still_here(row.name) or (BY_HAND if row.by_hand() else "nothing to move"))
     started = any(row.word(part) in (DONE, PART) for part in PARTS)
     if not started and len(left) > 1:
@@ -2644,6 +2657,10 @@ def _site_sentence(row, status, short):
                            "on %s already; g brings over what changed here since." % short if word == DONE
                            else "not on %s yet. Type g to move its media, its data and its database." % short))
             continue
+        if item.get("nextcloud"):
+            said.append("%sA Nextcloud, with its files in a bucket: %s" % (
+                name, "on %s already." % short if word == DONE else "not on %s yet. Type n to move it." % short))
+            continue
         if word is None or word == BY_HAND:
             said.append(name + (item.get("problem") or "This site is not moved."))
             continue
@@ -2706,6 +2723,8 @@ def inside(row, status, remembered=None, colour=False, new_server=None, mail=Non
         out.append("Next step: %s. Type %d to do that." % (step, row.number))
     elif step == MOVE_SIGNAGE:
         out.append("Next step: %s. Open %d and type g." % (step, row.number))
+    elif step == MOVE_NEXTCLOUD:
+        out.append("Next step: %s. Open %d and type n." % (step, row.number))
     else:
         out.extend(textwrap.wrap(NOTHING_TO_MOVE, _WIDTH))
     return "\n".join(_fit_line(line) for line in out)
@@ -2756,6 +2775,8 @@ def _here_words(row, part):
             # The row is called piSignage already, so the cell says the one thing it doesn't: which port.
             return "port %d" % signage[0] if len(signage) == 1 else \
                 "%d servers, ports %s" % (len(signage), ", ".join(str(one) for one in sorted(signage)))
+        if all(item.get("nextcloud") for item in row.items[part]):
+            return "Nextcloud"
         if not any(item.get("wordpress", True) for item in row.items[part]):
             # Which web server has it, when it isn't the usual one: a site that has to be looked at by hand
             # starts with its configuration, and that is somewhere else for each of them.
@@ -2764,7 +2785,8 @@ def _here_words(row, part):
             # These are files and a database, not "no WordPress": what f copies is what the cell names.
             what = "files" if all(item.get("other") for item in row.items[part]) else "not WordPress"
             return "%s (%s)" % (what, served[0]) if served else what
-        return "WordPress, %s" % _size(sizes[0]) if sizes else "WordPress"
+        # The size is its database's: the files are never measured, and a number on its own reads as all of it.
+        return "WordPress, database %s" % _size(sizes[0]) if sizes else "WordPress"
     return _plural(len(row.items[part]), "job", "jobs")
 
 
@@ -2815,6 +2837,8 @@ def _site_reason(row, item):
         return SIGNAGE_THERE % item["name"] if row.word("site") == DONE else item.get("problem")
     if item.get("other") and row.word("site") == DONE:
         return OTHER_THERE % item["name"]
+    if item.get("nextcloud") and row.word("site") == DONE:
+        return NEXTCLOUD_THERE_NOW % item["name"]
     return item.get("problem")
 
 
@@ -2923,6 +2947,10 @@ def _point_dns(connection, row, doing=None, ask=None, say=print):
             # moves is the piSignage server, not a web root full of files.
             if words.get(id(item)) != DONE:
                 fail(SIGNAGE_FIRST % name, say)
+        elif item.get("nextcloud"):
+            # What has to be there first is the Nextcloud, and n is what puts it there.
+            if words.get(id(item)) != DONE:
+                fail(NEXTCLOUD_FIRST % name, say)
         elif item.get("other"):
             # Its own reason as well: the files and the database are what has to be there first, and f is
             # what puts them there. Once they are across, nothing is in the way of the DNS.
@@ -2939,7 +2967,8 @@ def _point_dns(connection, row, doing=None, ask=None, say=print):
             continue
         doing[0] = "moving the DNS of %s" % name
         answer = _step("Moving the DNS and waiting for the certificate (up to 15 minutes)",
-                       lambda: connection.ask({"request": "point_dns", "domain": name}),
+                       lambda: connection.ask(dict({"request": "point_dns", "domain": name},
+                                                   **({"nextcloud": True} if item.get("nextcloud") else {}))),
                        lambda said: "done" if said.get("ok") else "failed")
         if answer.get("ok"):
             done.append(name)
@@ -3910,6 +3939,8 @@ def why_nothing(row, key):
     site_key = str(dict((part, number) for number, part, _ in CUSTOMER_ACTIONS)["site"])
     if _only_signage(row) and key == site_key:
         return "That is a piSignage server, not a website with files: type g to move it."
+    if _only_nextcloud(row) and key == site_key:
+        return "That is a Nextcloud, not a website with files: type n to move it."
     if other_sites(row) and key == site_key:
         return "That site is not WordPress, so this doesn't move it: type f, and pick its database."
     return "There is nothing to do for that."
@@ -3923,6 +3954,8 @@ def customer_menu(row):
     for number, part, what in CUSTOMER_ACTIONS:
         if part == "site" and _only_signage(row):
             continue  # there is no website to copy; g a few lines down is what moves this name
+        if part == "site" and _only_nextcloud(row):
+            continue  # n a few lines down moves it
         if part == "site" and other_sites(row) and len(other_sites(row)) == len(row.items["site"]):
             continue  # f copies these: number 2 is the WordPress way and would only say it can't
         if part == "site" and only_redirects(row):
@@ -3953,6 +3986,8 @@ def customer_menu(row):
         out.append(("f", "copy this site's files and a database you pick", ""))
     if signage_of(row):
         out.append(("g", "move the piSignage server: its media, data and database", ""))
+    if nextcloud_of(row):
+        out.append(("n", "move the Nextcloud: its settings and its database", ""))
     out.append(("b", "back to the list", ""))
     out.append(("q", "leave", ""))
     return out
@@ -3992,6 +4027,8 @@ def customer_action(row, word):
         return other_sites(row), "other", False
     if word == "g" and signage_of(row):
         return signage_of(row), "signage", False
+    if word == "n" and nextcloud_of(row):
+        return nextcloud_of(row), "nextcloud", False
     return None, None, False
 
 
@@ -5266,6 +5303,8 @@ def site_items(found, owner_of=_owner_of, users=None):
         other = False
         if not problem and site.get("signage"):
             problem = SIGNAGE_SITE % site["signage"]["port"]
+        elif not problem and site.get("nextcloud"):
+            problem = NEXTCLOUD_SITE
         elif not problem and not site.get("wordpress") and not redirect:
             problem, other = NOT_WORDPRESS % (docroot or "its web directory"), True
         items.append({
@@ -5279,7 +5318,8 @@ def site_items(found, owner_of=_owner_of, users=None):
             "size": site.get("size"), "problem": problem,
             "wordpress": bool(site.get("wordpress")),
             "redirect": redirect, "leftover": _leftover(site),
-            "signage": (site.get("signage") or {}).get("port"), "other": other})
+            "signage": (site.get("signage") or {}).get("port"), "other": other,
+            "nextcloud": bool(site.get("nextcloud"))})
     _one_user_per_site(items, given)
     return items
 
@@ -5538,6 +5578,8 @@ def cron_items(jobs, found=()):
             item["user"] = (site or {}).get("user") or site_user(job["site"])
             item["site_id"] = (site or {}).get("id")
             item["site_docroot"] = (site or {}).get("docroot")
+            if site is not None and site.get("nextcloud"):
+                item.update(_nextcloud_job(job, site))
             if not item.get("problem") and site is not None and site.get("problem"):
                 item["problem"] = SITE_FIRST % site["name"]
             if not item.get("problem"):
@@ -6330,7 +6372,8 @@ def other_sites(row):
     """The sites of this customer that are neither WordPress, nor a redirect, nor a piSignage server: files to
     copy, and a database nobody here can name."""
     return [item for item in row.items["site"]
-            if not item.get("wordpress") and not item.get("redirect") and not item.get("signage")]
+            if not item.get("wordpress") and not item.get("redirect") and not item.get("signage")
+            and not item.get("nextcloud")]
 
 
 def _database_choices(databases, sites, mail_database):
@@ -6772,6 +6815,267 @@ def _move_signage(connection, doing=None, ask=None, choose=None, run=run_command
         for step in steps:
             success(step)
     return 1 if failed else 0
+
+
+# ---- Moving Nextclouds ----------------------------------------------------------
+#
+# A Nextcloud is a web root with occ and config/config.php in it. On the new server, domainctl nextcloud import
+# makes it a Nextcloud like the ones it sets up itself: its own user, database, PHP, virtual host and background
+# jobs. What goes across is its directory, for its settings and the apps it installed, and a dump of its database.
+# Its files are in an S3 bucket, and they stay there: the new one gets the same bucket and the same key.
+#
+# So the old one goes into maintenance mode before it is copied, and it stays there: two Nextclouds that write in
+# one bucket write over each other's files. That is the one thing this tool changes on this server, and it asks.
+
+NEXTCLOUD = "nextcloud"  # the board's word for one, which n on the customer's screen moves
+WORD_STYLES[NEXTCLOUD] = "cyan"
+MOVE_NEXTCLOUD = "move the Nextcloud"
+NEXTCLOUD_OCC = "occ"
+NEXTCLOUD_SETTINGS = os.path.join("config", "config.php")
+NEXTCLOUD_DUMPS = "/var/tmp/migrate-nextcloud"  # where its dump waits here until it is copied, for root alone
+NEXTCLOUD_THERE = "/var/lib/migrate/nextcloud"  # where its copy lands on the new server, for root alone there too
+# Its settings as Nextcloud reads them: config.php, with every *.config.php beside it on top.
+NEXTCLOUD_READ = ("$all = []; foreach (array_merge([$argv[1] . '/config.php'], glob($argv[1] . '/*.config.php') ?: []) "
+                  "as $file) { $CONFIG = []; include $file; $all = array_merge($all, $CONFIG); } "
+                  "echo json_encode($all);")
+NEXTCLOUD_SITE = ("This is a Nextcloud, not a website with files to copy. Type n: domainctl on the new server makes it "
+                  "a Nextcloud of its own there, with its settings, its database and the apps it has, and its files "
+                  "stay in the bucket they are in.")
+NEXTCLOUD_THERE_NOW = ("The Nextcloud of %s is across, and the one here is in maintenance mode for good: both write in "
+                       "the same bucket. Number 6 moves its DNS, if that hasn't happened.")
+NEXTCLOUD_CRON = ("The background jobs of the Nextcloud at %s. domainctl gives the new one its own, so this one is not "
+                  "moved.")
+NEXTCLOUD_FIRST = ("The Nextcloud of %s is not across yet, so moving its DNS now would send its users to a server "
+                   "without it. Type n here first.")
+NEXTCLOUD_MAINTENANCE = ("Move the Nextcloud of %s now? It goes into maintenance mode here first, and it stays in it: the "
+                         "new one is given its bucket %s, and two Nextclouds writing in one bucket write over each "
+                         "other's files. Nobody can use it until its DNS points at the new server. Then its directory "
+                         "and a dump of its database %s go across, and domainctl makes it a Nextcloud there.")
+NEXTCLOUD_DUMP_FAILED = ("The database %s of the Nextcloud of %s was not dumped (mysqldump stopped with code %d), so "
+                         "nothing was copied. mysqldump's own message is just above. The Nextcloud here stays in "
+                         "maintenance mode; put right what it says and type n again.")
+NEXTCLOUD_DNS_QUESTION = ("Point the DNS of %s at the new server now? Its users can't work until it does: the one here "
+                          "is in maintenance mode. It gets its certificate there once the name resolves.")
+NEXTCLOUD_ON_DISK = ("Its files are in its data directory, not in a bucket, and this tool only moves a Nextcloud whose "
+                     "files are in a bucket. Bring it across as the README says under \"Bringing in an existing "
+                     "Nextcloud\": domainctl nextcloud import copies them into a bucket.")
+_LOCAL_DATABASE = ("", "localhost", "127.0.0.1", "::1")
+NEXTCLOUD_OTHER_JOB = ("This job runs something of the Nextcloud at %s besides its background jobs, and only those "
+                       "come along. Set it up on the new server by hand%s.")
+_CRON_PHP = re.compile(r"(?:^|[\s/])cron\.php\b")
+_OCC_ARGUMENTS = re.compile(r"(?:^|[\s/])occ\s+([^;&|<>]+)")
+
+
+def _nextcloud_job(job, site):
+    """What a cron job of a Nextcloud comes to. Its background jobs (cron.php) are the new one's own already, so that
+    job is only said; anything else it runs, like an occ command of an app, is work for a person, with the command it
+    becomes there."""
+    command = job.get("command") or job.get("line") or ""
+    if _CRON_PHP.search(command):
+        return {"problem": NEXTCLOUD_CRON % site["name"], "nextcloud_job": True}
+    found = _OCC_ARGUMENTS.search(command)
+    there = ": domainctl nextcloud occ %s %s" % (site["name"], found.group(1).strip()) if found else ""
+    return {"problem": NEXTCLOUD_OTHER_JOB % (site["name"], there)}
+
+
+def _look_for_nextcloud(site):
+    """A web root with Nextcloud in it. Its own redirects, like the ones for calendars and contacts, are no work for
+    a person: the new server's virtual host for a Nextcloud has them."""
+    docroot = site.get("docroot")
+    site["nextcloud"] = bool(docroot) and not site.get("wordpress") and \
+        os.path.isfile(os.path.join(docroot, NEXTCLOUD_OCC)) and \
+        os.path.isfile(os.path.join(docroot, NEXTCLOUD_SETTINGS))
+    if site["nextcloud"]:
+        site["redirect"] = None
+
+
+def nextcloud_of(row):
+    """The sites of this customer that are a Nextcloud."""
+    return [item for item in row.items["site"] if item.get("nextcloud")]
+
+
+def _only_nextcloud(row):
+    return bool(nextcloud_of(row)) and len(nextcloud_of(row)) == len(row.items["site"])
+
+
+def nextcloud_settings(docroot, run=run_command):
+    """Its settings, read by PHP: they are PHP, and only PHP reads them the way Nextcloud does."""
+    php = shutil.which("php")
+    if not php:
+        raise MoveFailed("There is no php command on this server, so the settings of the Nextcloud in %s can't be "
+                         "read." % docroot)
+    try:
+        text = run(php, "-r", NEXTCLOUD_READ, os.path.join(docroot, "config"))
+    except CommandFailed as problem:
+        raise MoveFailed("The settings of the Nextcloud in %s can't be read: %s" % (docroot, problem.message))
+    try:
+        found = json.loads(text)
+    except ValueError:
+        found = None
+    if not isinstance(found, dict):
+        raise MoveFailed("The settings of the Nextcloud in %s don't read as settings." % docroot)
+    return found
+
+
+def _bucket_of(settings):
+    store = settings.get("objectstore")
+    if not isinstance(store, dict) or "S3" not in str(store.get("class") or ""):
+        return None
+    arguments = store.get("arguments") if isinstance(store.get("arguments"), dict) else {}
+    return str(arguments.get("bucket") or "") or None
+
+
+def _nextcloud_problems(settings):
+    """What keeps this tool from moving it, in words. domainctl checks the rest when it imports it."""
+    found = []
+    if settings.get("installed") is not True:
+        found.append("It was never set up: its settings don't say it is installed.")
+    if settings.get("dbtype") != "mysql":
+        found.append("Its database is %s, and the new server takes MySQL or MariaDB. Move it on this server first "
+                     "(occ db:convert-type)." % (settings.get("dbtype") or "sqlite"))
+    elif not settings.get("dbname"):
+        found.append("Its settings don't name its database.")
+    host = str(settings.get("dbhost") or "")
+    if host not in _LOCAL_DATABASE and not host.startswith(("localhost:", "127.0.0.1:")):
+        found.append("Its database is on %s, not on this server, so it can't be dumped here." % host)
+    if not _bucket_of(settings):
+        found.append(NEXTCLOUD_ON_DISK)
+    return found
+
+
+def _as_owner(owner):
+    """The words that run a command as the owner of its settings, which is the user occ insists on."""
+    return ["runuser", "-u", owner, "--"] if shutil.which("runuser") else ["sudo", "-n", "-u", owner]
+
+
+def _dump_nextcloud(database, user, name, runner=None):
+    """Writes its dump where only root may look. Returns its path. --single-transaction: no table is locked."""
+    os.makedirs(NEXTCLOUD_DUMPS, mode=0o700, exist_ok=True)
+    os.chmod(NEXTCLOUD_DUMPS, 0o700)
+    path = os.path.join(NEXTCLOUD_DUMPS, user + DUMP_SUFFIX)
+    code = (runner or run_into)(path, "mysqldump", "--single-transaction", "--quick",
+                                "--default-character-set=utf8mb4", database)
+    if code != 0:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise MoveFailed(NEXTCLOUD_DUMP_FAILED % (database, name, code))
+    os.chmod(path, 0o600)
+    return path
+
+
+def _send(connection, here, there, what, name, runner, exclude=None):
+    """Copies a folder, or one file, to the new server with rsync, as the site's files are."""
+    shell = " ".join(shlex.quote(word) for word in ["ssh"] + connection.options())
+    words = ["rsync", "-az", "-s", "--info=progress2", "--human-readable", "--omit-dir-times", "--no-owner",
+             "--no-group", "-e", shell, "--rsync-path", "sudo -n rsync"]
+    words += ["--exclude=" + exclude] if exclude else []
+    try:
+        code = runner(*(words + [here, "%s@%s:%s" % (connection.user, connection.host, there)]))
+    except CommandFailed as problem:
+        raise MoveFailed("Copying the %s of %s did not work: %s" % (what, name, problem.message))
+    if code not in (0, 24):
+        raise MoveFailed("Copying the %s of %s did not work: rsync stopped with code %d (its own message is above)."
+                         % (what, name, code))
+
+
+def _data_inside(settings, docroot):
+    """Its data directory, as rsync leaves it out, when it is inside the web root: with the files in a bucket it
+    holds only a log, which can be big and is no use there."""
+    data = os.path.normpath(str(settings.get("datadirectory") or ""))
+    root = os.path.normpath(docroot)
+    return "/%s/" % os.path.relpath(data, root) if data.startswith(root + os.sep) else None
+
+
+def move_nextcloud(connection, item, ask, run=run_command, runner=run_visible, dump=None, say=print):
+    """Brings one Nextcloud across: maintenance mode here, its directory and a dump of its database to the new
+    server, and domainctl nextcloud import there. With a yes from 'ask', its DNS moves too and it gets its
+    certificate. Returns the steps done, or [] when it was left alone; raises MoveFailed."""
+    name, docroot, user = item["name"], (item.get("docroot") or "").rstrip("/"), item["user"]
+    settings = nextcloud_settings(docroot, run)
+    problems = _nextcloud_problems(settings)
+    if problems:
+        raise MoveFailed("The Nextcloud of %s can't be moved by this tool. %s" % (name, " ".join(problems)))
+    database, bucket = settings["dbname"], _bucket_of(settings)
+    steps = []
+    if settings.get("maintenance") is True:
+        steps.append("The Nextcloud of %s was in maintenance mode already." % name)
+    else:
+        if not _is_yes(ask(NEXTCLOUD_MAINTENANCE % (name, bucket, database))):
+            note("%s was left alone." % name, say)
+            return []
+        owner = _owner_of(os.path.join(docroot, NEXTCLOUD_SETTINGS))
+        if not owner:
+            raise MoveFailed("I can't tell who owns the settings of the Nextcloud of %s, and occ runs as that user "
+                             "only. Nothing was changed." % name)
+        try:
+            run(*(_as_owner(owner) + [shutil.which("php") or "php", os.path.join(docroot, NEXTCLOUD_OCC),
+                                      "maintenance:mode", "--on"]))
+        except CommandFailed as problem:
+            raise MoveFailed("The Nextcloud of %s did not go into maintenance mode (%s), so nothing was copied. Do it "
+                             "by hand (sudo -u %s php occ maintenance:mode --on) and type n again."
+                             % (name, problem.message, owner))
+        steps.append("Put the Nextcloud of %s in maintenance mode here. It stays in it." % name)
+    dumped = (dump or _dump_nextcloud)(database, user, name)
+    steps.append("Dumped its database %s." % database)
+    there = "%s/%s" % (NEXTCLOUD_THERE, user)
+    try:
+        try:
+            run(*connection.command("install", "-d", "-m", "0700", there))
+        except CommandFailed as problem:
+            raise MoveFailed("The new server made no place for the Nextcloud of %s: %s" % (name, problem.message))
+        _send(connection, docroot + "/", there + "/nextcloud/", "directory", name, runner,
+              _data_inside(settings, docroot))
+        _send(connection, dumped, there + "/", "database", name, runner)
+    finally:
+        try:
+            os.unlink(dumped)  # it is across, or it is made again next time; it never waits here
+        except OSError:
+            pass
+    steps.append("Copied its directory and its database to %s on the new server." % there)
+    code = runner(*connection.command("domainctl", "nextcloud", "import", name, "--from", there + "/nextcloud",
+                                      "--dump", "%s/%s" % (there, os.path.basename(dumped)), "--user", user,
+                                      "--no-dns", "--yes"))
+    if code != 0:
+        raise MoveFailed("The new server did not make it a Nextcloud (code %d; what domainctl said is above). The one "
+                         "here stays in maintenance mode. Put right what it says and type n again: it goes on where "
+                         "it stopped." % code)
+    steps.append("The new server made it the Nextcloud %s, with its files still in the bucket %s. The copy it came "
+                 "from is in %s there; delete it once the new one works." % (user, bucket, there))
+    if not _is_yes(ask(NEXTCLOUD_DNS_QUESTION % name)):
+        steps.append("Its DNS still points here. Number 6 moves it.")
+        return steps
+    try:
+        answer = connection.ask({"request": "point_dns", "domain": name, "nextcloud": True})
+    except Stopped as problem:
+        answer = {"ok": False, "error": problem.message}
+    if not answer.get("ok"):
+        for step in steps:
+            success(step, say)
+        fail("The DNS of %s was not moved: %s Number 6 tries again." % (
+            name, answer.get("error") or "the new server gave no reason."), say)
+        _say_relayed(answer.get("text"), say)
+        return []
+    steps.append("Pointed the DNS of %s at the new server; it is served there over HTTPS." % name)
+    return steps
+
+
+def _nextcloud_for(connection, row, doing=None, ask=None, run=run_command, say=print):
+    """The 'n' on a customer's screen: moves this customer's Nextcloud."""
+    doing = doing if doing is not None else [""]
+    ask = ask or _question
+    for item in nextcloud_of(row):
+        heading("Moving the Nextcloud of %s" % item["name"], say)
+        say("")
+        doing[0] = "moving the Nextcloud of %s" % item["name"]
+        try:
+            steps = move_nextcloud(connection, item, ask, run, say=say)
+        except MoveFailed as problem:
+            fail(problem.message, say)
+            continue
+        for step in steps:
+            success(step, say)
 
 
 # ---- Running it ---------------------------------------------------------------
@@ -7298,6 +7602,12 @@ def _open_customer(name, args, connection, state, notes, doing, hello, colour, a
                     state.moved(item)  # it is across; the screen says so, and f again brings over changes
             status.update(_status_of(connection, row.every()))
             continue
+        if what == "nextcloud":
+            _nextcloud_for(connection, row, doing)
+            forget_dns(row.name)  # moving it can move its DNS too
+            quick_look([row], (hello or {}).get("addresses"))
+            status.update(_status_of(connection, row.every()))
+            continue
         if what == "signage":
             _signage_for(connection, row, doing)
             forget_dns(row.name)  # moving it can move its DNS too
@@ -7810,6 +8120,29 @@ def _forget(state):
     return 0
 
 
+KEY_WAIT = "Press Enter once the key is there, or q to stop: "
+
+
+def _connect(connection, host, typed=None, terminal=None):
+    """The new server's hello. When it doesn't take this server's key yet and someone is at the terminal, the key
+    is shown and it waits for it to be added, then tries again: stopping there sends the person off to run the
+    whole thing again for the one line they were about to paste."""
+    typed = typed or _typed
+    waiting = sys.stdin.isatty() if terminal is None else terminal
+    shown = False
+    while True:
+        try:
+            return _step("Connecting to %s" % host, lambda: check(connection, show_key=not shown),
+                         lambda said: "answered")
+        except Stopped as problem:
+            if not (problem.refused and waiting):
+                raise
+            print(problem.message)
+            shown = True
+            if typed(KEY_WAIT).strip().lower() in ("q", "quit"):
+                raise Stopped("Stopped, as you asked. Run me again once the key is there.")
+
+
 def main(argv=None, geteuid=os.geteuid):
     args = _arguments(argv)
     colour = _wanted_colour(args)
@@ -7853,8 +8186,7 @@ def main(argv=None, geteuid=os.geteuid):
         own_key()
         doing[0] = "connecting to the new server"
         connection = Connection(host)
-        hello = _step("Connecting to %s" % host, lambda: check(connection),
-                      lambda said: "answered")
+        hello = _connect(connection, host)
         print()
         if args.command == "check":
             _show_check(hello, host, colour)
