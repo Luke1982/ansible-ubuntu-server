@@ -32,6 +32,8 @@ _USER = re.compile(r"[a-z0-9_][a-z0-9_-]{0,31}")
 _TYPE = re.compile(r"[A-Z]{1,10}")
 _QUOTA = re.compile(r"[1-9][0-9]{0,5}[MGT]|default")
 _SPAM_SETTING = re.compile(r"required_score|welcomelist_from|blocklist_from")
+# Rules that were put in the table by hand, under names mailctl doesn't use itself, can be removed too.
+_SPAM_TO_REMOVE = re.compile(_SPAM_SETTING.pattern + r"|blacklist_from|whitelist_from|(welcome|white)list_(auth|from_rcvd)")
 _WORD = re.compile(r"[^\s\x00-\x1f\x7f-\x9f]+")
 _LINE = re.compile(r"[^\x00-\x1f\x7f-\x9f]+")  # no control characters, so no line breaks either
 
@@ -137,7 +139,7 @@ def address_add(q: Question) -> list[str]:
 def spam_unset(q: Question) -> list[str]:
     """One value of a list, or the whole setting."""
     value = [q.text("value", _WORD, 100)] if q.given("value") else []
-    return ["mailctl", "spam", "unset", "--yes", "--", q.target, q.text("setting", _SPAM_SETTING), *value]
+    return ["mailctl", "spam", "unset", "--yes", "--", q.target, q.text("setting", _SPAM_TO_REMOVE), *value]
 
 
 # What can be asked, and the command that answers it. A command with --json answers with data.
