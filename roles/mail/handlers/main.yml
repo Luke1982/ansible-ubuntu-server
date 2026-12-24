@@ -22,6 +22,12 @@
     name: postfix
     state: restarted
 
+# Enough for main.cf and master.cf: Postfix rereads both, and its running processes finish what they are doing.
+- name: reload postfix
+  service:
+    name: postfix
+    state: reloaded
+
 - name: restart spamass-milter
   service:
     name: spamass-milter

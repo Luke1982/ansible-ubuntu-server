@@ -59,12 +59,38 @@
 # Checked in smtpd_relay_restrictions so the sending limits cover ports 25, 465
 # and 587 alike. default_action=DUNNO fails open: if postfwd is down, mail goes
 # through unlimited instead of all mail, inbound included, being deferred.
+#
+# The submission ports (master.cf, below) use mua_relay_restrictions instead: the
+# same, after refusing a recipient whose domain doesn't exist, so a misspelt
+# domain is refused before postfwd counts it against the sender's limit. It is a
+# list of its own here because check_policy_service's spaces and braces don't
+# survive a -o option in master.cf.
 - name: Check senders against the postfwd sending limits
   lineinfile:
     path: /etc/postfix/main.cf
-    regexp: ^smtpd_relay_restrictions\s*=
-    line: smtpd_relay_restrictions = check_policy_service { inet:127.0.0.1:10040, default_action=DUNNO }, permit_mynetworks, permit_sasl_authenticated, defer_unauth_destination
-  notify: restart postfix
+    regexp: ^{{ item.key }}\s*=
+    line: "{{ item.key }} = {{ item.value }}"
+  loop:
+    - { key: smtpd_relay_restrictions, value: "{{ relay_checks }}" }
+    - { key: mua_relay_restrictions, value: "reject_non_fqdn_recipient, reject_unknown_recipient_domain, {{ relay_checks }}" }
+  loop_control:
+    label: "{{ item.key }}"
+  vars:
+    relay_checks: >-
+      check_policy_service { inet:127.0.0.1:10040, default_action=DUNNO },
+      permit_mynetworks, permit_sasl_authenticated, defer_unauth_destination
+  notify: reload postfix
+
+# A domain that doesn't exist is refused for good (5.1.2 Domain not found), not
+# with Postfix's 450, which has the sender's mail program or server try again for
+# days. A DNS lookup that fails for a while is still answered with a temporary
+# error (unknown_address_tempfail_action).
+- name: Refuse an address whose domain doesn't exist for good
+  lineinfile:
+    path: /etc/postfix/main.cf
+    regexp: ^unknown_address_reject_code\s*=
+    line: unknown_address_reject_code = 550
+  notify: reload postfix
 
 # Port 25 takes logins too. Without this a login could send there from any domain, and the domain sending limits
 # (templates/postfwd.cf.j2), which count by the sender's domain, would count a made-up one. Mail from other servers
@@ -101,6 +127,7 @@
        -o smtpd_sasl_local_domain=$myhostname
        -o smtpd_client_restrictions=permit_sasl_authenticated,reject
        -o smtpd_recipient_restrictions=reject_non_fqdn_recipient,reject_unknown_recipient_domain,permit_sasl_authenticated,reject
+       -o smtpd_relay_restrictions=$mua_relay_restrictions
 
       smtps inet n - n - - smtpd
        -o syslog_name=postfix/smtps
@@ -114,7 +141,8 @@
        -o smtpd_sasl_local_domain=$myhostname
        -o smtpd_client_restrictions=permit_sasl_authenticated,reject
        -o smtpd_recipient_restrictions=reject_non_fqdn_recipient,reject_unknown_recipient_domain,permit_sasl_authenticated,reject
-  notify: restart postfix
+       -o smtpd_relay_restrictions=$mua_relay_restrictions
+  notify: reload postfix
 
 # A delivery report is a mail this server sends about a message it has just taken in: "Successful Mail Delivery
 # Report", to whoever the message said to report to. Spammers ask for one, so that this server sends their text
