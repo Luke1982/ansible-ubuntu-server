@@ -1,0 +1,9 @@
+# Managed by Ansible (roles/mail/templates/postfwd-first.cf.j2)
+#
+# This server's own rules (mail_postfwd_rules_first), before all sending limits.
+{% for rule in mail_postfwd_rules_first %}
+{% if rule.comment is defined %}
+# {{ rule.comment }}
+{% endif %}
+{{ rule.rule }}
+{% endfor %}

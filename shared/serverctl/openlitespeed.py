@@ -42,6 +42,9 @@ WORKERS_BY_ITSELF = 8
 # OpenLiteSpeed keeps it open forever when it isn't said, and the PHP process on the other end stays tied to it all
 # that time, busy doing nothing. The web role gives the sites' PHP the same (lsphp_idle_connection_secs).
 PHP_IDLE_SECONDS = 10
+# The note of a virtual host that is a Nextcloud of domainctl's, with its domain after it. officectl reads it too: both
+# decide which Nextclouds the one Collabora of a server lets in.
+DOMAINCTL_NEXTCLOUD = "Managed by domainctl: the Nextcloud at "
 _WORKERS = re.compile(r"httpdWorkers\s+(\d+)\s*$")
 
 # Every tool that changes OpenLiteSpeed's config waits for this one lock, so the path must be the same in all of

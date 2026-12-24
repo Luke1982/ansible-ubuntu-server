@@ -12,7 +12,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from ipaddress import ip_address
 from pathlib import Path
 
@@ -27,8 +27,8 @@ from .errors import CtlError
 
 API = "https://api.transip.nl/v6"
 TIMEOUT = 30  # seconds
-# TransIP answers 409 while it's still saving the previous change to a zone. Reading is tried again; saving isn't,
-# since the zone that would be saved was read before that change.
+# TransIP answers 409 while it's still saving the previous change to a zone. Reading is tried again, and so is
+# adding or removing one entry; replacing the zone isn't, since what would be saved was read before that change.
 BUSY_RETRIES = 3
 BUSY_WAIT = 2  # seconds
 _NAMESERVER_DOMAINS = ("transip.net", "transip.nl", "transip.eu")
@@ -100,6 +100,10 @@ class NotInAccount(CtlError):
 
 class LoginRefused(CtlError):
     """TransIP refused the login and key."""
+
+
+class Busy(CtlError):
+    """TransIP is still saving an earlier change to the zone, so it refused this one."""
 
 
 def saved_credentials(access: Access) -> Credentials | None:
@@ -258,11 +262,16 @@ class Client:
 
     def replace_dns_entries(self, domain: str, entries: tuple[Entry, ...]) -> None:
         """Replaces the whole zone in one request, so a change is never half made."""
-        body = {"dnsEntries": [
-            {"name": entry.name, "expire": entry.expire, "type": entry.type, "content": entry.content}
-            for entry in entries
-        ]}
+        body = {"dnsEntries": [asdict(entry) for entry in entries]}
         self._request("PUT", f"/domains/{domain}/dns", body, domain=domain)
+
+    def add_dns_entry(self, domain: str, entry: Entry) -> None:
+        """Adds one entry and leaves the rest of the zone untouched, so nothing else can be lost with it."""
+        self._request("POST", f"/domains/{domain}/dns", {"dnsEntry": asdict(entry)}, domain=domain)
+
+    def remove_dns_entry(self, domain: str, entry: Entry) -> None:
+        """Removes exactly this entry; TransIP answers 404 when the zone doesn't hold it."""
+        self._request("DELETE", f"/domains/{domain}/dns", {"dnsEntry": asdict(entry)}, domain=domain)
 
     def nameservers(self, domain: str) -> list[str]:
         response = self._request("GET", f"/domains/{domain}/nameservers", domain=domain)
@@ -275,7 +284,7 @@ class Client:
         headers = {"Authorization": f"Bearer {self._access_token()}"}
         for attempt in range(BUSY_RETRIES + 1):
             status, response = self._call(method, path, headers, body)
-            if status != 409 or method != "GET" or attempt == BUSY_RETRIES:
+            if status != 409 or method == "PUT" or attempt == BUSY_RETRIES:
                 break
             time.sleep(BUSY_WAIT)
         if status in (401, 403):
@@ -358,6 +367,12 @@ class Accounts:
 
     def replace_dns_entries(self, domain: str, entries: tuple[Entry, ...]) -> None:
         self._ask(domain, lambda client: client.replace_dns_entries(domain, entries))
+
+    def add_dns_entry(self, domain: str, entry: Entry) -> None:
+        self._ask(domain, lambda client: client.add_dns_entry(domain, entry))
+
+    def remove_dns_entry(self, domain: str, entry: Entry) -> None:
+        self._ask(domain, lambda client: client.remove_dns_entry(domain, entry))
 
     def nameservers(self, domain: str) -> list[str]:
         return self._ask(domain, lambda client: client.nameservers(domain))
@@ -459,6 +474,6 @@ def _failure(status: int, response: bytes) -> CtlError:
     if status == 429:
         return CtlError("TransIP's rate limit is reached.", hint="Try again in 15 minutes.")
     if status == 409:
-        return CtlError(f"TransIP: {_error(response, status)}",
-                            hint="TransIP is still saving an earlier change. Nothing was changed; try again in a minute.")
+        return Busy(f"TransIP: {_error(response, status)}",
+                    hint="TransIP is still saving an earlier change. Nothing was changed; try again in a minute.")
     return CtlError(f"TransIP: {_error(response, status)}")

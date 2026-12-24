@@ -109,7 +109,7 @@ def warning(config: Config, found: Sequence[Hit]) -> tuple[str, str]:
         "account, or spam after a password was guessed or a website was broken into.",
         "",
         "On the server, mailctl status ADDRESS shows what an account sent and mailq lists the queue. An account that "
-        "really needs more gets its own limits in mail_send_limits_by_account in the playbook.",
+        "really needs more gets its own limits with mailctl limit set ADDRESS --hour NUMBER --day NUMBER.",
         "While a sender keeps running into its limit, this warning about it comes again every 4 hours.",
     ])
     return subject, text + "\n"

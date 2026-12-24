@@ -8,7 +8,7 @@ from typing import Annotated, Optional
 import typer
 
 from .. import ui
-from ..core import accountfile, addresses, dkim, domains, forwards, mailbox, senders, spam, transfer
+from ..core import accountfile, addresses, dkim, domains, forwards, mailbox, ownlimits, senders, spam, transfer
 from ..core.errors import MailctlError
 from ..session import Session, open_session
 from .dns import DryRun
@@ -29,7 +29,7 @@ Verbose = Annotated[bool, typer.Option("--verbose", "-v", help="Name everything 
 
 def import_server(file: ServerFile = None, dry_run: DryRun = False, keep_hashes: KeepHashes = False,
                   new_passwords: NewPasswords = False, verbose: Verbose = False, yes: Yes = False) -> None:
-    """Create the domains, accounts, forwards, spam settings and filters in a JSON file, for moving a server.
+    """Create the domains, accounts, forwards, spam settings, sending limits and filters in a JSON file, for moving a server.
 
     Write the file on the other server with [bold]mailctl export[/], or with export-mailserver.sh where there's no
     mailctl. Accounts have their password as the other server stores it, or in plain text:
@@ -37,6 +37,7 @@ def import_server(file: ServerFile = None, dry_run: DryRun = False, keep_hashes:
     [dim]{"domains": ["example.nl"], "addresses": [{"address": "info@example.nl", "password_hash": "{SHA512-CRYPT}$6$..."}],
     "forwards": [{"source": "sales@example.nl", "destination": "info@example.nl", "send_as": true}],
     "spam": [{"target": "example.nl", "setting": "required_score", "value": "4"}],
+    "limits": [{"target": "info@example.nl", "recipients": 500, "seconds": 3600}],
     "sieve": [{"address": "info@example.nl", "name": "roundcube", "active": true, "content": "..."}]}[/]
 
     The file is checked whole before anything is created. A filter this server can't read is left out and named,
@@ -91,7 +92,7 @@ def import_server(file: ServerFile = None, dry_run: DryRun = False, keep_hashes:
 
 
 def export(file: ServerFile = None, yes: Yes = False) -> None:
-    """Write this server's domains, accounts, forwards, spam settings and filters to a JSON file.
+    """Write this server's domains, accounts, forwards, spam settings, sending limits and filters to a JSON file.
 
     Import it on another server with [bold]mailctl import[/]. Accounts are written with their password hashes, so
     only root can read the file; delete it once it's imported.
@@ -102,10 +103,11 @@ def export(file: ServerFile = None, yes: Yes = False) -> None:
         path = ui.ask_file("The file to write", file, "FILE")
         if path.exists():
             ui.confirm(f"{path} is already there. Overwrite it?", yes)
-        data = transfer.collect(session.db, mailbox.sieve_scripts)
+        data = transfer.collect(session.db, mailbox.sieve_scripts, ownlimits.read(session.config))
     _write_private(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
     counts = [ui.plural(len(data["domains"]), "domain"), ui.plural(len(data["addresses"]), "account"),
               ui.plural(len(data["forwards"]), "forward"), ui.plural(len(data["spam"]), "spam setting"),
+              *([ui.plural(len(data["limits"]), "sending limit")] if "limits" in data else []),
               ui.plural(len(data["sieve"]), "filter")]
     ui.success(f"Wrote {', '.join(counts)} to {path}.")
     ui.note(f"It holds the password hashes. Import it on the other server with: mailctl import {path.name}")
@@ -161,6 +163,8 @@ class _Plan:
                     self.spam.append(value)
                 else:
                     self.here["server spam setting"].append(f"{value.setting} {value.value}")
+        self.limits = {target: limits for target, limits in contents.limits.items()
+                       if target in new_accounts or target in self.domains}
         self.filters = [script for script in contents.filters if script.address in new_accounts]
         self._sort_hashes(new_passwords, keep_hashes)
 
@@ -230,14 +234,15 @@ class _Plan:
     def _leave_out(self, address: str) -> None:
         self.accounts = [account for account in self.accounts if account.address != address]
         self.spam = [value for value in self.spam if value.target != address]
+        self.limits.pop(address, None)
         self.filters = [script for script in self.filters if script.address != address]
 
     def empty(self) -> bool:
-        return not (self.domains or self.accounts or self.forwards or self.spam or self.filters)
+        return not (self.domains or self.accounts or self.forwards or self.spam or self.limits or self.filters)
 
     def summary(self) -> str:
         counts = [(self.domains, "domain"), (self.accounts, "account"), (self.forwards, "forward"),
-                  (self.spam, "spam setting"), (self.filters, "filter")]
+                  (self.spam, "spam setting"), (self.limits, "own sending limit"), (self.filters, "filter")]
         return ", ".join(ui.plural(len(items), name) for items, name in counts if items)
 
     def carry_out(self) -> list[str]:
@@ -271,6 +276,8 @@ class _Plan:
                        f"{', which may send as it' if may_send_as else ''}.")
         for value in self.spam:
             self._set_spam(value)
+        if self.limits:
+            attempt(problems, "Couldn't set the sending limits", lambda: ownlimits.add(config, self.limits))
         for address, scripts in self.filters_per_account().items():
             attempt(problems, f"Couldn't import the filters of {address}", lambda: self._put_filters(address, scripts))
         return problems

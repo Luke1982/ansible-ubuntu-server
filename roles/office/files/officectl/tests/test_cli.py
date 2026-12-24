@@ -395,3 +395,19 @@ def test_sync_works_on_a_server_that_has_no_nextclouds_yet(server, fake):
     result = run("sync")
     assert result.exit_code == 0, result.output
     assert ">loopback</listen>" in server.coolwsd_config.read_text()
+
+
+def test_list_and_doctor_as_json(server, office, monkeypatch):
+    monkeypatch.setitem(_Resolver.answers, "other.office.example.nl", HERE)
+    run("add", "acme")
+    run("add", "other")
+
+    listed, checked = run("list", "--json"), run("doctor", "acme.office.example.nl", "--json")
+
+    acme, other = json.loads(listed.stdout)
+    assert (acme["domain"], other["domain"]) == ("acme.office.example.nl", "other.office.example.nl")
+    assert acme["version"] == VERSION and acme["certificate"].startswith("until ")
+    checks = json.loads(checked.stdout)
+    assert {each["nextcloud"] for each in checks} == {"acme.office.example.nl"}
+    assert {"ok", "problem"} == {each["status"] for each in checks}, checks
+    assert None in {each["nextcloud"] for each in json.loads(run("doctor", "--json").stdout)}

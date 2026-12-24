@@ -22,6 +22,10 @@ class Config:
     hostname: str
     send_limits: tuple[SendLimit, ...] = ()
     send_limits_by_account: Mapping[str, tuple[SendLimit, ...]] = field(default_factory=dict)
+    domain_send_limits: tuple[SendLimit, ...] = ()  # all accounts of a domain together
+    # The limits set with mailctl limit, and the postfwd rules made of them (core/ownlimits.py).
+    own_send_limits: Path = Path("/etc/mailctl/send-limits.json")
+    own_send_limit_rules: Path = Path("/etc/postfix/postfwd-own.cf")
     db_socket: str = "/run/mysqld/mysqld.sock"
     db_user: str = "root"
     vmail_root: Path = Path("/var/vmail")
@@ -67,10 +71,6 @@ class Config:
     def certificate(self) -> Path:
         """The certificate Postfix and Dovecot present, for the hostname and every mail.DOMAIN."""
         return self.certificate_file or self.letsencrypt_dir / "live" / self.hostname / "fullchain.pem"
-
-    def limits_for(self, address: str) -> tuple[SendLimit, ...]:
-        """The account's own limits if it has any (an empty tuple means no limit), else the defaults."""
-        return self.send_limits_by_account.get(address, self.send_limits)
 
 
 def load(path: Path | None = None) -> Config:
@@ -138,6 +138,7 @@ def _paths(value) -> tuple[Path, ...]:
 
 _CONVERTERS = {
     "send_limits": _limits,
+    "domain_send_limits": _limits,
     "send_limits_by_account": lambda value: {_text(account).lower(): _limits(limits) for account, limits in value.items()},
     "mail_logs": _paths,
     "certificate_file": _optional(_path),

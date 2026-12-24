@@ -97,6 +97,10 @@ letsencrypt_dir: /etc/letsencrypt
 domainctl_lib: /usr/local/lib/domainctl
 serverctl_src: "{{ role_path }}/../../shared/serverctl"
 
+# The Linux user of the MajorLabel CRM's site, on the server that has it: it may then ask domainctl and mailctl through
+# /usr/local/sbin/crm-gateway. Never the user the web server runs as, since every site shares that one.
+web_crm_user: ""
+
 # --- piSignage ---------------------------------------------------------------
 # A piSignage server per customer, each at a name of its own: "domainctl signage add andre.milocast.nl". Off
 # unless a server's playbook turns it on, since it needs MongoDB, Node.js, ffmpeg and ImageMagick, which the sites

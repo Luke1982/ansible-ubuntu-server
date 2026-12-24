@@ -5,6 +5,7 @@ characters are made visible, so a filter script or a DNS record can't steer the 
 """
 
 import glob
+import json
 import os
 import re
 import sys
@@ -76,6 +77,11 @@ def error(problem: MailctlError) -> None:
     error_console.print(Text.assemble(mark(Status.FAIL), " ", text(problem.message)), soft_wrap=True)
     if problem.hint:
         error_console.print(dim("  " + problem.hint), soft_wrap=True)
+
+
+def data(value: object) -> None:
+    """Prints a value as JSON, for the commands that have --json: for a program to read, so without any markup."""
+    sys.stdout.write(json.dumps(value, ensure_ascii=False) + "\n")
 
 
 def heading(title: str) -> None:

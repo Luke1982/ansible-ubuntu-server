@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from mailctl.core import config
-from mailctl.core.config import Config, SendLimit
+from mailctl.core.config import SendLimit
 from mailctl.core.errors import MailctlError
 
 
@@ -99,14 +99,3 @@ def test_load_reports_malformed_values(tmp_path, setting, value):
 
     with pytest.raises(MailctlError, match=f"Invalid value for {setting}"):
         config.load(path)
-
-
-def test_limits_for_prefers_account_limits():
-    loaded = Config(
-        hostname="mail.example.nl",
-        send_limits=(SendLimit(300, 3600),),
-        send_limits_by_account={"news@example.nl": ()},
-    )
-
-    assert loaded.limits_for("info@example.nl") == (SendLimit(300, 3600),)
-    assert loaded.limits_for("news@example.nl") == ()

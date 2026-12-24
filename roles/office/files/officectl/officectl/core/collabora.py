@@ -9,7 +9,7 @@ Two things are its business. First, that coolwsd speaks plain HTTP on the loopba
 front of it with the certificate, which is what "ssl.termination" means. Second, which Nextclouds may ask it to
 open a document, because Collabora refuses every host that isn't on that list. officectl keeps the list: it
 holds the Nextclouds on this server and nothing else, so a host added to it by hand is taken out again on the
-next run.
+next run. A Nextcloud of domainctl's is let in or not by "domainctl nextcloud office", and stays as that left it.
 """
 
 import re
@@ -19,7 +19,7 @@ from xml.dom import minidom
 from xml.dom.minidom import Document, Element
 from xml.parsers.expat import ExpatError
 
-from serverctl import files, system
+from serverctl import files, openlitespeed, system
 from serverctl.errors import CtlError
 
 from ..config import Config
@@ -53,10 +53,20 @@ def attributes(config: Config) -> dict[tuple[str, ...], dict[str, str]]:
     }
 
 
-def allowed(config: Config, hosts: list[str]) -> list[str]:
-    """Every Nextcloud Collabora may open documents for: the ones officectl made on this server, and the ones
-    the settings name as not its own (other_nextclouds), so an older Nextcloud set up by hand keeps working."""
-    return sorted(set(hosts) | set(config.other_hosts()))
+def allowed(config: Config, document: Document, hosts: list[str]) -> list[str]:
+    """Every Nextcloud Collabora may open documents for: the ones officectl made on this server, the ones the
+    settings name as not its own (other_nextclouds), so an older Nextcloud set up by hand keeps working, and the
+    ones domainctl let in."""
+    return sorted({*hosts, *config.other_hosts(), *_let_in_by_domainctl(config, document)})
+
+
+def _let_in_by_domainctl(config: Config, document: Document) -> list[str]:
+    """The Nextclouds domainctl keeps on this server that Collabora's settings let in now."""
+    listed = allowed_hosts(document)
+    notes = openlitespeed.virtual_hosts(openlitespeed.read(config.ols_root)).values()
+    domains = [note.removeprefix(openlitespeed.DOMAINCTL_NEXTCLOUD) for note in notes
+               if note and note.startswith(openlitespeed.DOMAINCTL_NEXTCLOUD)]
+    return [domain for domain in domains if host_pattern(domain) in listed]
 
 
 def host_pattern(host: str) -> str:
@@ -116,7 +126,7 @@ def configure(config: Config, hosts: list[str]) -> bool:
     """Brings coolwsd's settings up to date, letting in these Nextclouds and the ones the settings name as not
     officectl's own. Returns whether the file changed; coolwsd reads it when it restarts."""
     document = read(config.coolwsd_config)
-    if not apply(document, config, allowed(config, hosts)):
+    if not apply(document, config, allowed(config, document, hosts)):
         return False
     return write(config.coolwsd_config, document)
 

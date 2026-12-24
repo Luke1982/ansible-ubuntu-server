@@ -15,7 +15,7 @@ from ..core import collabora, endpoint, layout, nextcloud, php, tenants
 from ..core.tenants import Tenant
 from ..session import Session, open_session
 from .shared import (
-    Name, NameFilter, NoDns, Purge, Yes, addresses, ask_name, find_tenant, no_tenant, point_here,
+    AsJson, Name, NameFilter, NoDns, Purge, Yes, addresses, ask_name, find_tenant, no_tenant, point_here,
     require_collabora, wopi_addresses,
 )
 
@@ -68,20 +68,24 @@ def add(name: Name = None, admin: Admin = "admin", no_dns: NoDns = False, yes: Y
                     "shown. It can be changed in Nextcloud itself.")
 
 
-def list_tenants(name: NameFilter = None) -> None:
+def list_tenants(name: NameFilter = None, as_json: AsJson = False) -> None:
     """List the Nextclouds on this server, with their version and certificate.
 
     [dim]Example:[/] officectl list
     """
     with open_session() as session:
         config = session.config
-        found = [tenant for tenant in tenants.list_tenants(config) if name is None or tenant.slug == name]
+        found = [tenant for tenant in tenants.list_tenants(config) if name in (None, tenant.slug, tenant.host)]
+        now = datetime.now(UTC)
+        if as_json:
+            ui.data([{"name": tenant.slug, "domain": tenant.host, "version": nextcloud.version(config, tenant.user),
+                      "certificate": _certificate(config, tenant, now)} for tenant in found])
+            return
         if not found:
             ui.note("There are no Nextclouds on this server yet." if name is None
                     else f"There is no Nextcloud called {name}.")
             ui.note(f"Add one with: officectl add NAME (it is served at NAME.{config.office_host})")
             return
-        now = datetime.now(UTC)
         table = ui.table("Name", "Address", "Nextcloud", "Certificate")
         for tenant in found:
             ui.add_row(table, tenant.slug, tenant.url, nextcloud.version(config, tenant.user) or "–",
@@ -129,7 +133,7 @@ def remove(name: Name = None, purge: Purge = False, yes: Yes = False) -> None:
         ui.success(f"Removed the Linux user {tenant.user} and {config.home(tenant.user)}.")
 
 
-def doctor(name: NameFilter = None) -> None:
+def doctor(name: NameFilter = None, as_json: AsJson = False) -> None:
     """Say how Collabora and each Nextcloud are doing: their names, certificates, settings and jobs.
 
     The same question mailctl's and domainctl's doctor answer for mail and for the web sites.
@@ -139,7 +143,14 @@ def doctor(name: NameFilter = None) -> None:
     """
     with open_session() as session:
         config = session.config
-        found = [tenant for tenant in tenants.list_tenants(config) if name is None or tenant.slug == name]
+        found = [tenant for tenant in tenants.list_tenants(config) if name in (None, tenant.slug, tenant.host)]
+        now = datetime.now(UTC)
+        if as_json:
+            checks = [(None, result) for result in _collabora_checks(session, found)] if name is None else []
+            checks += [(tenant.host, result) for tenant in found for result in _tenant_checks(session, tenant, now)]
+            ui.data([{"nextcloud": host, "name": result.name, "status": result.status.value, "detail": result.detail}
+                     for host, result in checks])
+            return
         if name is None:
             ui.heading(f"Collabora — {config.office_host}")
             for result in _collabora_checks(session, found):
@@ -148,7 +159,6 @@ def doctor(name: NameFilter = None) -> None:
             ui.note("\nThere are no Nextclouds on this server yet." if name is None
                     else f"There is no Nextcloud called {name}.")
             return
-        now = datetime.now(UTC)
         for tenant in found:
             ui.heading(f"{tenant.slug} — {tenant.host}")
             for result in _tenant_checks(session, tenant, now):
@@ -343,13 +353,14 @@ def _collabora_checks(session: Session, found: list[Tenant]):
         else:
             expires = certbot.read(endpoint.certificate_path(config)).expires
             yield Check("Certificate", Status.OK, f"Its certificate is valid until {expires:%Y-%m-%d}.")
-    listed = collabora.allowed_hosts(collabora.read(config.coolwsd_config))
+    settings = collabora.read(config.coolwsd_config)
+    listed = collabora.allowed_hosts(settings)
     wanted = [collabora.host_pattern(host)
-              for host in collabora.allowed(config, [tenant.host for tenant in found])]
+              for host in collabora.allowed(config, settings, [tenant.host for tenant in found])]
     if set(listed) == set(wanted):
         yield Check("Which", Status.OK,
                     f"It opens documents for {ui.plural(len(wanted), 'Nextcloud')} on this server"
-                    f"{', one of which officectl did not make' if config.other_hosts() else ''}.")
+                    f"{', not all made by officectl' if len(wanted) > len(found) else ''}.")
     else:
         yield Check("Which", Status.FAIL,
                     f"The Nextclouds it lets in aren't the ones on this server: it has {len(listed)} and "

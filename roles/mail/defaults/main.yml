@@ -75,7 +75,8 @@ mail_postfwd_rules_first: []
 
 # Accounts that need other limits than mail_send_limits, e.g. one that sends a
 # newsletter. An empty list means no limit for that account. These accounts
-# don't count toward their domain's limits either.
+# don't count toward their domain's limits either. "mailctl limit set" does the
+# same on the server, also for a domain, and goes before what is set here.
 mail_send_limits_by_account: {}
 #  newsletter@example.com:
 #    - recipients: 2000
@@ -104,12 +105,12 @@ mail_website_user: nobody
 # The same address hears about every account, domain or website that runs into its sending limit.
 mail_queue_warn_at: 100
 mail_queue_warn_to: info@majorlabel.nl
-
 # The blocklists the Zabbix server's template "Ansible mail" looks this server up in, when Zabbix watches it.
 # Spamhaus is missing on purpose: it doesn't answer public resolvers, which most servers use.
 mail_zabbix_blocklists:
   - bl.spamcop.net
   - b.barracudacentral.org
+
 # SOGo per Ubuntu release: where it comes from, its packages, and where they put
 # SOGo's images, scripts and styles, which OpenLiteSpeed serves directly.
 sogo_releases:

@@ -96,6 +96,10 @@
       [ -s "$NVM_DIR/bash_completion" ] && \. "$NVM_DIR/bash_completion"
 - include_tasks: setup-domainctl.yml
 
+# Only on the server the MajorLabel CRM runs on.
+- include_tasks: setup-crm-gateway.yml
+  when: web_crm_user | length > 0
+
 - include_tasks: setup-pisignage.yml
   when: web_pisignage | bool
 
@@ -110,14 +114,14 @@
     group: root
     mode: 0755
 
-# The sites themselves are added with "domainctl add DOMAIN", and brought up to date with "domainctl sync". Both
-# change live sites and ask certbot for certificates, so they are run by hand and never by a playbook run.
-- name: Say that the sites are brought up to date by hand
-  debug:
 # Only on a server a Zabbix server watches (the basic role's zabbix_server).
 - include_tasks: setup-zabbix.yml
   when: zabbix_server | default('') | length > 0
 
+# The sites themselves are added with "domainctl add DOMAIN", and brought up to date with "domainctl sync". Both
+# change live sites and ask certbot for certificates, so they are run by hand and never by a playbook run.
+- name: Say that the sites are brought up to date by hand
+  debug:
     msg: >-
       The web sites are left as they are. Run "domainctl sync" on the server to bring the template block in
       OpenLiteSpeed's config, the redirect to HTTPS and the sites' file permissions up to date.

@@ -18,7 +18,7 @@ from ..core import collabora, nchosting, ncimport, nextcloud, s3, scaleway, sign
 from ..core.nchosting import Nextcloud
 from ..session import Session, open_session
 from . import site
-from .shared import Domain, NoDns, Yes, ask_domain, group
+from .shared import AsJson, Domain, NoDns, Yes, ask_domain, group
 
 app = group("Nextclouds: each at a domain of its own, with its files in a bucket at Scaleway.")
 
@@ -203,14 +203,22 @@ def import_nextcloud(domain: Domain = None, source: From = ..., dump: Dump = Non
 
 
 @app.command(name="list")
-def list_nextclouds() -> None:
+def list_nextclouds(as_json: AsJson = False) -> None:
     """List the Nextclouds on this server, with their version and certificate.
+
+    With --json also whether Collabora lets each in: null on a server without Collabora.
 
     [dim]Example:[/] domainctl nextcloud list
     """
     with open_session() as session:
         config = session.config
         found = nchosting.all_nextclouds(config)
+        if as_json:
+            now, office = datetime.now(UTC), collabora.present(config)
+            ui.data([{"name": each.user, "domain": each.domain, "version": nextcloud.version(config, each.user),
+                      "certificate": _certificate(config, each, now),
+                      "office": collabora.lets_in(config, each.domain) if office else None} for each in found])
+            return
         if not found:
             ui.note("There are no Nextclouds on this server yet. Add one with: domainctl nextcloud add DOMAIN")
             return
@@ -223,7 +231,7 @@ def list_nextclouds() -> None:
 
 
 @app.command()
-def doctor(name: NameFilter = None) -> None:
+def doctor(name: NameFilter = None, as_json: AsJson = False) -> None:
     """Say how each Nextcloud is doing: its name, certificate, settings, jobs and bucket, and what Nextcloud's own
     checks find, the ones its overview page shows.
 
@@ -233,11 +241,15 @@ def doctor(name: NameFilter = None) -> None:
     with open_session() as session:
         config = session.config
         found = [each for each in nchosting.all_nextclouds(config) if name in (None, each.user, each.domain)]
+        now = datetime.now(UTC)
+        if as_json:
+            ui.data([{"nextcloud": each.domain, "name": result.name, "status": result.status.value,
+                      "detail": result.detail} for each in found for result in _checks(session, each, now)])
+            return
         if not found:
             ui.note("There are no Nextclouds on this server yet." if name is None
                     else f"There is no Nextcloud {name}.")
             return
-        now = datetime.now(UTC)
         for each in found:
             ui.heading(f"{each.user} — {each.domain}")
             for result in _checks(session, each, now):

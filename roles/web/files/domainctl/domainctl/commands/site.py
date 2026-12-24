@@ -14,7 +14,7 @@ from ..core.sites import Site
 from ..session import Session, open_session
 from . import dns
 from .shared import (
-    Domain, ExistingUser, NoDns, NoWww, Purge, SiteName, User, UserFilter, UserOption, Webroot, Yes, ask_domain,
+    AsJson, Domain, ExistingUser, NoDns, NoWww, Purge, SiteName, User, UserFilter, UserOption, Webroot, Yes, ask_domain,
     ask_site, ask_user, no_site, www,
 )
 
@@ -128,7 +128,7 @@ def _domain_of(given: str | None) -> str | None:
     return site.domain if site else given
 
 
-def list_sites(user: UserFilter = None) -> None:
+def list_sites(user: UserFilter = None, as_json: AsJson = False) -> None:
     """List the sites on this server with their domain, user and certificate.
 
     [dim]Example:[/] domainctl list
@@ -137,6 +137,12 @@ def list_sites(user: UserFilter = None) -> None:
         config = session.config
         found = [site for site in sites.list_sites(config) if user is None or site.user == user]
         waiting = [name for name in sites.waiting_for_dns(config) if user is None or name == user]
+        if as_json:
+            now = datetime.now(UTC)
+            ui.data([{"user": site.user, "domain": site.domain, "aliases": list(site.aliases),
+                      "folder": str(config.docroot_of(site.user, site.webroot)),
+                      "certificate": _certificate(config, site, now)} for site in found])
+            return
         _warn_about_twins(config)
         if not found and not waiting:
             ui.note("There are no sites on this server yet." if user is None else f"There is no site {user}.")
@@ -292,7 +298,7 @@ def hostname(no_dns: NoDns = False, yes: Yes = False) -> None:
             ui.success(f"{program} presents it now.")
 
 
-def doctor(user: UserFilter = None) -> None:
+def doctor(user: UserFilter = None, as_json: AsJson = False) -> None:
     """Say how each site is doing: its names, its file permissions and its certificate.
 
     The same question mailctl's doctor answers for mail. "domainctl check" is the older name for it.
@@ -303,11 +309,15 @@ def doctor(user: UserFilter = None) -> None:
     with open_session() as session:
         config = session.config
         found = [site for site in sites.list_sites(config) if user is None or site.user == user]
+        now = datetime.now(UTC)
+        if as_json:
+            ui.data([{"site": site.user, "name": result.name, "status": result.status.value,
+                      "detail": result.detail} for site in found for result in _checks(session, site, now)])
+            return
         _warn_about_twins(config)
         if not found:
             ui.note("There are no sites on this server yet." if user is None else f"There is no site {user}.")
             return
-        now = datetime.now(UTC)
         for site in found:
             ui.heading(f"{site.user} — {site.domain}")
             for result in _checks(session, site, now):

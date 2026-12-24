@@ -10,7 +10,7 @@ from ..core import domains
 from ..core.dns_check import Check, Status
 from ..session import open_session
 from . import checks
-from .shared import domain_filter
+from .shared import AsJson, domain_filter
 
 OnlyDomain = Annotated[Optional[str], typer.Argument(
     metavar="[DOMAIN]", help="Only check this domain. By default every domain is checked.", show_default=False)]
@@ -18,14 +18,14 @@ Everything = Annotated[bool, typer.Option(
     "--all", "-a", help="Show every check, not only the ones that need attention.")]
 
 
-def doctor(domain: OnlyDomain = None, everything: Everything = False) -> None:
+def doctor(domain: OnlyDomain = None, everything: Everything = False, as_json: AsJson = False) -> None:
     """Check that this server and its domains are set up for mail.
 
     The server: its hostname and reverse DNS, which receiving servers check, and its certificate.
 
     Every domain, or the one given: the MX, SPF, DKIM, DMARC and SRV records, and whether the certificate includes
     its mail host. Only what needs attention is shown; --all shows every check. Ends with exit status 1 when there
-    is a problem.
+    is a problem. With --json every check is in the answer, and the exit status is 0 whatever they say.
 
     [dim]Example:[/] mailctl doctor example.nl
     [dim]Everything it checked:[/] mailctl doctor --all
@@ -34,6 +34,10 @@ def doctor(domain: OnlyDomain = None, everything: Everything = False) -> None:
     found: list[Check] = []
     with open_session() as session:
         names = [domain_filter(session, domain)] if domain else [row.name for row in domains.list_domains(session.db)]
+        if as_json:
+            facts = checks.server(session)
+            ui.data([_as_json(name, check) for name in names for check in checks.domain_checks(session, facts, name)])
+            return
         with ui.console.status("Checking this server…"):
             facts = checks.server(session)
             server_checks = checks.server_checks(facts, now)
@@ -47,6 +51,11 @@ def doctor(domain: OnlyDomain = None, everything: Everything = False) -> None:
     if not names:
         ui.note("\nThere are no domains yet.")
     _summary(found)
+
+
+def _as_json(domain: str, check: Check) -> dict:
+    return {"domain": domain, "name": check.name, "status": check.status.value, "detail": check.detail,
+            "fixes": [{"type": record.type, "name": record.name, "value": record.value} for record in check.fixes]}
 
 
 def _section(title: str, found: list[Check], everything: bool) -> None:

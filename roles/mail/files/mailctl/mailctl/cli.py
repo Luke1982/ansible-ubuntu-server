@@ -5,7 +5,7 @@ from typer.core import TyperGroup
 
 from . import ui
 from .commands import (
-    address, autodiscover, certificate, dkim, dns, doctor, domain, filters, forward, queue, repair, spam, status,
+    address, autodiscover, certificate, dkim, dns, doctor, domain, filters, forward, limit, queue, repair, spam, status,
     transfer, webmail,
 )
 from .core.errors import MailctlError
@@ -25,7 +25,7 @@ class _MailctlGroup(TyperGroup):
 app = typer.Typer(
     cls=_MailctlGroup,
     name="mailctl",
-    help="Manage the mail domains, addresses, forwards, DKIM keys, DNS records and spam settings of this server.",
+    help="Manage the mail domains, addresses, forwards, DKIM keys, DNS records, spam settings and sending limits of this server.",
     epilog="Run [bold]mailctl COMMAND --help[/] to see what a command does, with examples.",
     no_args_is_help=True,
     add_completion=False,
@@ -41,6 +41,7 @@ app.add_typer(dns.app, name="dns")
 app.add_typer(autodiscover.app, name="autodiscover")
 app.add_typer(certificate.app, name="certificate")
 app.add_typer(spam.app, name="spam")
+app.add_typer(limit.app, name="limit")
 app.add_typer(filters.app, name="filters")
 app.add_typer(webmail.app, name="webmail")
 app.add_typer(queue.app, name="queue")

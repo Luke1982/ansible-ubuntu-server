@@ -1,0 +1,231 @@
+#!/usr/bin/python3 -IP
+"""The one thing the CRM may start as root: it asks domainctl, mailctl and officectl.
+
+Installed by Ansible (roles/web/tasks/setup-crm-gateway.yml), which also lets the CRM's Linux user start it with sudo,
+without arguments. It reads one question as JSON from standard input and prints one answer as JSON:
+
+    {"action": "dns.list", "domain": "example.nl"}
+    {"ok": true, "data": [...], "output": ""}
+
+Every action is in ACTIONS below, with the command it runs. Everything that is asked for is checked first and is
+handed over as an argument of its own, never through a shell, and a value can't pass for an option. There is no action
+that deletes a site, a Nextcloud, a mail domain or stored mail: those are typed on the server.
+"""
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+BIN = Path("/usr/local/bin")
+ENVIRONMENT = {"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root",
+               "LANG": "C.UTF-8", "COLUMNS": "200"}
+MAX_QUESTION = 64 * 1024
+USAGE = 2  # the exit status of a tool that doesn't know the command or an option of it
+TIMEOUT = 1500  # seconds; waiting for DNS and Let's Encrypt together stays well below it
+
+_LABEL = r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?"
+_DOMAIN = re.compile(rf"(?=.{{4,253}}$)({_LABEL}\.)+[a-z][a-z0-9-]*[a-z0-9]")
+_ADDRESS = re.compile(rf"[a-z0-9._+-]{{1,64}}@(?=.{{4,253}}$)({_LABEL}\.)+[a-z][a-z0-9-]*[a-z0-9]")
+_USER = re.compile(r"[a-z0-9_][a-z0-9_-]{0,31}")
+_TYPE = re.compile(r"[A-Z]{1,10}")
+_QUOTA = re.compile(r"[1-9][0-9]{0,5}[MGT]|default")
+_SPAM_SETTING = re.compile(r"required_score|welcomelist_from|blocklist_from")
+_WORD = re.compile(r"[^\s\x00-\x1f\x7f-\x9f]+")
+_LINE = re.compile(r"[^\x00-\x1f\x7f-\x9f]+")  # no control characters, so no line breaks either
+
+
+class Refused(Exception):
+    """The question isn't one this gateway answers."""
+
+
+class Question:
+    """What was asked, each part checked when it is read."""
+
+    def __init__(self, asked: dict) -> None:
+        self._asked = asked
+
+    def text(self, name: str, pattern: re.Pattern, longest: int = 255) -> str:
+        value = self._asked.get(name)
+        if not isinstance(value, str) or len(value) > longest or not pattern.fullmatch(value):
+            raise Refused(f"'{name}' is missing or not valid.")
+        return value
+
+    @property
+    def domain(self) -> str:
+        return self.text("domain", _DOMAIN)
+
+    @property
+    def user(self) -> str:
+        return self.text("user", _USER)
+
+    def address(self, name: str = "address") -> str:
+        return self.text(name, _ADDRESS)
+
+    @property
+    def target(self) -> str:
+        """The address when there is one, or else the whole domain."""
+        return self.address() if self.given("address") else self.domain
+
+    def count(self, name: str) -> str:
+        value = self._asked.get(name)
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 1_000_000:
+            raise Refused(f"'{name}' is missing or not valid.")
+        return str(value)
+
+    def given(self, name: str) -> bool:
+        return self._asked.get(name) is not None
+
+    def flag(self, name: str) -> bool:
+        value = self._asked.get(name, False)
+        if not isinstance(value, bool):
+            raise Refused(f"'{name}' is not valid.")
+        return value
+
+    def record(self, name: str) -> tuple[str, str, str, str]:
+        """A DNS record: its name, type, content and expire."""
+        value = self._asked.get(name)
+        if not isinstance(value, dict):
+            raise Refused(f"'{name}' is missing or not valid.")
+        part, expire = Question(value), value.get("expire")
+        if isinstance(expire, bool) or not isinstance(expire, int) or not 0 < expire <= 604800:
+            raise Refused(f"The expire of '{name}' is not valid.")
+        return part.text("name", _LINE), part.text("type", _TYPE), part.text("content", _LINE, 5000), str(expire)
+
+
+def _record_arguments(record: tuple[str, str, str, str]) -> tuple[list[str], list[str]]:
+    *what, expire = record
+    return ["--expire", expire], what
+
+
+def dns_add(q: Question) -> list[str]:
+    options, what = _record_arguments(q.record("record"))
+    return ["domainctl", "dns", "add", *options, "--", q.domain, *what]
+
+
+def dns_change(q: Question) -> list[str]:
+    options, what = _record_arguments(q.record("old"))
+    name, kind, content, expire = q.record("new")
+    return ["domainctl", "dns", "change", *options, f"--new-name={name}", f"--new-type={kind}",
+            f"--new-content={content}", f"--new-expire={expire}", "--", q.domain, *what]
+
+
+def dns_remove(q: Question) -> list[str]:
+    options, what = _record_arguments(q.record("record"))
+    return ["domainctl", "dns", "remove", "--yes", *options, "--", q.domain, *what]
+
+
+def site_set_up(command: str):
+    """Setting a site up. The DNS is only changed when that is asked for: it takes a site that is live elsewhere
+    off the internet."""
+    def arguments(q: Question) -> list[str]:
+        return ["domainctl", command, "--yes" if q.flag("move_dns") else "--no-dns",
+                *([] if q.flag("www") else ["--no-www"]), "--", q.domain]
+    return arguments
+
+
+def nextcloud_office(q: Question) -> list[str]:
+    return ["domainctl", "nextcloud", "office", "--yes", *([] if q.flag("on") else ["--off"]), "--", q.domain]
+
+
+def address_add(q: Question) -> list[str]:
+    size = ["--quota", q.text("quota", _QUOTA)] if q.given("quota") else []
+    return ["mailctl", "address", "add", "--password-stdin", *size, "--", q.address()]
+
+
+def spam_unset(q: Question) -> list[str]:
+    """One value of a list, or the whole setting."""
+    value = [q.text("value", _WORD, 100)] if q.given("value") else []
+    return ["mailctl", "spam", "unset", "--yes", "--", q.target, q.text("setting", _SPAM_SETTING), *value]
+
+
+# What can be asked, and the command that answers it. A command with --json answers with data.
+ACTIONS = {
+    "dns.list": lambda q: ["domainctl", "dns", "list", "--json", "--", q.domain],
+    "dns.add": dns_add,
+    "dns.change": dns_change,
+    "dns.remove": dns_remove,
+    "site.list": lambda q: ["domainctl", "list", "--json"],
+    "site.check": lambda q: ["domainctl", "doctor", "--json", "--", q.user],
+    "site.add": site_set_up("add"),
+    "site.repair": site_set_up("repair"),
+    # The Nextclouds at a domain of their own are domainctl's, the ones at NAME.office.DOMAIN are officectl's.
+    "nextcloud.list": lambda q: ["domainctl", "nextcloud", "list", "--json"],
+    "nextcloud.check": lambda q: ["domainctl", "nextcloud", "doctor", "--json", "--", q.domain],
+    "nextcloud.office": nextcloud_office,
+    "office.list": lambda q: ["officectl", "list", "--json"],
+    "office.check": lambda q: ["officectl", "doctor", "--json", "--", q.domain],
+    "mail.list": lambda q: ["mailctl", "domain", "list", "--json"],
+    "mail.show": lambda q: ["mailctl", "domain", "show", "--json", "--", q.domain],
+    "mail.check": lambda q: ["mailctl", "doctor", "--json", "--", q.domain],
+    "mail.add": lambda q: ["mailctl", "domain", "add", "--", q.domain],
+    "mail.dns-preview": lambda q: ["mailctl", "dns", "publish", "--dry-run", "--", q.domain],
+    "mail.dns-publish": lambda q: ["mailctl", "dns", "publish", "--yes", "--", q.domain],
+    "address.add": address_add,
+    "address.password": lambda q: ["mailctl", "address", "password", "--password-stdin", "--", q.address()],
+    "address.quota": lambda q: ["mailctl", "address", "quota", "--", q.address(), q.text("quota", _QUOTA)],
+    # The stored mail always stays: adding the address again brings it back.
+    "address.delete": lambda q: ["mailctl", "address", "delete", "--yes", "--keep-mail", "--", q.address()],
+    "forward.add": lambda q: ["mailctl", "forward", "add", "--send-as" if q.flag("send_as") else "--no-send-as",
+                              "--", q.address("source"), q.address("destination")],
+    "forward.delete": lambda q: ["mailctl", "forward", "delete", "--", q.address("source"), q.address("destination")],
+    "spam.set": lambda q: ["mailctl", "spam", "set", "--", q.target, q.text("setting", _SPAM_SETTING),
+                           q.text("value", _WORD, 100)],
+    "spam.unset": spam_unset,
+    "limit.set": lambda q: ["mailctl", "limit", "set", "--hour", q.count("hour"), "--day", q.count("day"), "--", q.target],
+    "limit.unset": lambda q: ["mailctl", "limit", "unset", "--", q.target],
+}
+WITH_PASSWORD = {"address.add", "address.password"}
+
+
+def installed(tool: str) -> bool:
+    return (BIN / tool).is_file()
+
+
+def answer(asked: object) -> dict:
+    if not isinstance(asked, dict):
+        raise Refused("The question should be a JSON object.")
+    action, q = asked.get("action"), Question(asked)
+    if action == "about":
+        there = {tool: installed(tool) for tool in ("domainctl", "mailctl", "officectl")}
+        # Said apart, so the CRM doesn't ask an older gateway for these.
+        return {"ok": True, "data": {**there, "nextcloud": there["domainctl"], "maillist": there["mailctl"]},
+                "output": ""}
+    if not isinstance(action, str) or action not in ACTIONS:
+        raise Refused("There is no such action.")
+    tool, *arguments = ACTIONS[action](q)
+    stdin = q.text("password", _LINE, 200) + "\n" if action in WITH_PASSWORD else ""
+    if not installed(tool):
+        raise Refused(f"{tool} isn't installed on this server.")
+    try:
+        done = subprocess.run([str(BIN / tool), *arguments], input=stdin, capture_output=True, text=True,
+                              errors="replace", check=False, timeout=TIMEOUT, env=ENVIRONMENT, cwd="/")
+    except subprocess.TimeoutExpired:
+        raise Refused(f"{tool} took longer than {TIMEOUT // 60} minutes and was stopped.") from None
+    if done.returncode == USAGE:
+        raise Refused(f"{tool} on this server is older than this gateway. Run the playbook to the end.")
+    if done.returncode != 0:
+        # On an error the reason is in the error output; what was already done before it is in the other.
+        return {"ok": False, "data": None, "output": done.stdout.strip(),
+                "error": done.stderr.strip() or f"{tool} stopped with exit status {done.returncode}."}
+    if "--json" in arguments:
+        return {"ok": True, "data": json.loads(done.stdout), "output": ""}
+    return {"ok": True, "data": None, "output": done.stdout.strip()}
+
+
+def main() -> None:
+    try:
+        question = sys.stdin.buffer.read(MAX_QUESTION + 1)
+        if len(question) > MAX_QUESTION:
+            raise Refused("The question is too long.")
+        said = answer(json.loads(question))
+    except Refused as problem:
+        said = {"ok": False, "data": None, "output": "", "error": str(problem)}
+    except ValueError:
+        said = {"ok": False, "data": None, "output": "", "error": "That isn't valid JSON."}
+    print(json.dumps(said, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()

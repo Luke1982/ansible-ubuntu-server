@@ -4,11 +4,34 @@
 
 - name: Install postfwd sending limit rules
   template:
-    src: postfwd.cf.j2
-    dest: /etc/postfix/postfwd.cf
+    src: "{{ item }}.j2"
+    dest: "/etc/postfix/{{ item }}"
     mode: 0644
     owner: root
     group: root
+  loop:
+    - postfwd-first.cf
+    - postfwd.cf
+  notify: restart postfwd
+
+# The limits set with "mailctl limit" are kept: install-mailctl.yml has mailctl write them again.
+- name: Make a file for the sending limits set with mailctl
+  copy:
+    content: "# Managed by mailctl limit.\n"
+    dest: /etc/postfix/postfwd-own.cf
+    mode: 0644
+    owner: root
+    group: root
+    force: no
+  notify: restart postfwd
+
+# The rest is the package's own. The service adds "--file /etc/postfix/postfwd.cf" after these, and postfwd takes the
+# rules in the order of the files. --keep_rates: without it, a changed limit would start everybody's count again.
+- name: Have postfwd read those files first
+  lineinfile:
+    path: /etc/default/postfwd
+    regexp: '^ARGS='
+    line: 'ARGS="--summary=600 --cache=600 --cache-rdomain-only --cache-no-size --keep_rates --file /etc/postfix/postfwd-first.cf --file /etc/postfix/postfwd-own.cf"'
   notify: restart postfwd
 
 - name: Enable and start postfwd

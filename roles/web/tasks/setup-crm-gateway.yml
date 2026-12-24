@@ -1,0 +1,24 @@
+---
+# The MajorLabel CRM shows and changes domains, mailboxes and sites with domainctl and mailctl. Those need root, and
+# the CRM's pages run as the same user as every other site here, so its pages never start anything themselves: they
+# leave a question in the CRM's database, and the CRM's own cron job, which runs as the CRM's Linux user, asks it here.
+# That user may start this one script as root, without arguments, and the script knows a fixed list of actions.
+
+- name: Install the gateway between the CRM and this server's tools
+  copy:
+    src: crm-gateway
+    dest: /usr/local/sbin/crm-gateway
+    mode: 0755
+    owner: root
+    group: root
+
+- name: Let the CRM's Linux user start it as root
+  copy:
+    dest: /etc/sudoers.d/crm-gateway
+    # The empty quotes: only without arguments.
+    content: |
+      {{ web_crm_user }} ALL=(root) NOPASSWD: /usr/local/sbin/crm-gateway ""
+    mode: 0440
+    owner: root
+    group: root
+    validate: visudo -cf %s

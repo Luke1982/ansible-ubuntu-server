@@ -16,7 +16,7 @@ from mailctl.core.errors import MailctlError
 ROUNDCUBE = 'require ["fileinto"];\nif header :contains "subject" "invoice" { fileinto "Invoices"; }\n'
 
 COMMANDS = [
-    ("domain", "add"), ("domain", "list"), ("domain", "delete"),
+    ("domain", "add"), ("domain", "list"), ("domain", "show"), ("domain", "delete"),
     ("address", "add"), ("address", "import"), ("address", "list"), ("address", "password"), ("address", "delete"),
     ("forward", "add"), ("forward", "list"), ("forward", "delete"),
     ("dkim", "show"), ("dkim", "create"),
@@ -24,6 +24,7 @@ COMMANDS = [
     ("certificate", "sync"), ("webmail", "sync"), ("webmail", "brand"),
     ("status",), ("doctor",), ("repair",),
     ("spam", "show"), ("spam", "set"), ("spam", "unset"), ("spam", "learn"),
+    ("limit", "show"), ("limit", "set"), ("limit", "unset"), ("limit", "sync"),
     ("filters", "show"), ("filters", "import"), ("filters", "run"), ("filters", "repair"),
     ("import",), ("export",),
 ]
@@ -1213,3 +1214,23 @@ def test_an_account_is_not_created_with_a_limit_dovecot_cant_read(mailctl, examp
     assert "isn't a size Dovecot reads" in mailctl.fails(
         "address", "add", "info@example.nl", "--quota", "lots", "--password-stdin", stdin=f"{PASSWORD}\n")
     assert database.value("SELECT COUNT(*) FROM virtual_users") == 0
+
+
+def test_domain_show_lists_its_accounts_and_forwards(mailctl, example_domain):
+    assert "no accounts and no forwards yet" in mailctl.ok("domain", "show", "example.nl")
+    add_account(mailctl, "info@example.nl")
+    mailctl.ok("address", "quota", "info@example.nl", "90G")
+    mailctl.ok("forward", "add", "sales@example.nl", "info@example.nl", "--send-as")
+
+    output = mailctl.ok("domain", "show", "example.nl")
+    assert "info@example.nl" in output and "sales@example.nl → info@example.nl" in output
+
+    shown = json.loads(mailctl.ok("domain", "show", "example.nl", "--json"))
+    assert (shown["here"], shown["dkim"]) == (True, True)
+    assert [(a["address"], a["own_limit"], a["last_login"]) for a in shown["addresses"]] == [("info@example.nl", "90G", None)]
+    assert shown["forwards"] == [{"source": "sales@example.nl", "destination": "info@example.nl", "send_as": True}]
+
+
+def test_domain_show_of_a_domain_that_is_not_here(mailctl):
+    assert "isn't a domain on this server" in mailctl.fails("domain", "show", "example.nl")
+    assert json.loads(mailctl.ok("domain", "show", "example.nl", "--json")) == {"domain": "example.nl", "here": False}

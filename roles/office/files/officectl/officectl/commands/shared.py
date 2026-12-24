@@ -23,6 +23,7 @@ NameFilter = Annotated[Optional[str], typer.Argument(
 Yes = Annotated[bool, typer.Option("--yes", "-y", help="Don't ask for confirmation.")]
 NoDns = Annotated[bool, typer.Option(
     "--no-dns", help="Don't offer to publish a missing record at TransIP; only look the name up.")]
+AsJson = Annotated[bool, typer.Option("--json", help="Print it as JSON, for a program to read.")]
 Purge = Annotated[bool, typer.Option(
     "--purge", help="Also delete its database, its Linux user and all the files in it.")]
 

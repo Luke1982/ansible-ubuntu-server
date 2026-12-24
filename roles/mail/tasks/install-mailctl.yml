@@ -126,6 +126,7 @@
       hostname: "{{ hostname }}"
       send_limits: "{{ mail_send_limits }}"
       send_limits_by_account: "{{ mail_send_limits_by_account }}"
+      domain_send_limits: "{{ mail_domain_send_limits }}"
       autodiscover_root: "{{ autodiscover_root }}"
       sogo_address: "{{ sogo_address }}"
       sogo_resources: "{{ sogo_release.resources }}"
@@ -135,6 +136,12 @@
       letsencrypt_email: "{{ letsencrypt_email }}"
       queue_warn_at: "{{ mail_queue_warn_at }}"  # without "| int", which would make it a string here
       queue_warn_to: "{{ mail_queue_warn_to }}"
+
+# A domain with limits of its own has the accounts' limits from the playbook in its rules too.
+- name: Have mailctl write the sending limits that were set with it
+  command: mailctl limit sync
+  register: mailctl_limit_sync
+  changed_when: "'Wrote the sending limits' in mailctl_limit_sync.stdout"
 
 # A long queue is how a mailbox or website that sends spam shows itself (mailctl queue check).
 - name: Install the queue check service and timer

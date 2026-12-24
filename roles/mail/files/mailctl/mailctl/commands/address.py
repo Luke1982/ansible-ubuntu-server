@@ -7,7 +7,7 @@ from typing import Annotated, Optional
 import typer
 
 from .. import ui
-from ..core import accountfile, activity, addresses, domains, forwards, mailbox, names, sogo
+from ..core import accountfile, activity, addresses, domains, forwards, mailbox, names, overview, ownlimits, sogo
 from ..core.errors import MailctlError
 from ..session import Session, open_session
 from . import certificate as certificate_command
@@ -15,7 +15,7 @@ from . import domain as domain_command
 from .checks import offer_the_certificate
 from .dns import DryRun
 from .shared import (
-    Address, DeleteMail, DomainFilter, PasswordStdin, Yes, activate_imported, ask_address, attempt, decide_mail,
+    Address, AsJson, DeleteMail, DomainFilter, PasswordStdin, Yes, activate_imported, ask_address, attempt, decide_mail,
     domain_filter, group, how_full, into_webmail, warn_about_incoming_forwards, would_be_in_webmail,
 )
 
@@ -163,7 +163,7 @@ def import_accounts(file: AccountFile = None, dry_run: DryRun = False, yes: Yes 
 
 
 @app.command(name="list")
-def list_addresses(domain: DomainFilter = None) -> None:
+def list_addresses(domain: DomainFilter = None, as_json: AsJson = False) -> None:
     """List the accounts with their disk usage and last login.
 
     Logins are recorded for IMAP, which webmail uses too; logins that only send mail aren't.
@@ -172,6 +172,9 @@ def list_addresses(domain: DomainFilter = None) -> None:
     """
     with open_session() as session:
         domain = domain_filter(session, domain)
+        if as_json:
+            ui.data([account for one in overview.of(session.config, session.db, domain) for account in one["addresses"]])
+            return
         accounts = addresses.list_addresses(session.db, domain)
         logins = activity.last_login_per_address(session.db, domain)
         usage = {account: mailbox.disk_usage(mailbox.home_dir(session.config, account)) for account in accounts}
@@ -220,6 +223,7 @@ def delete(address: Address = None, delete_mail: DeleteMail = None, yes: Yes = F
             addresses.delete(session.db, address)
         mailbox.kick(address)
         problems: list[str] = []
+        attempt(problems, "Couldn't forget its sending limits", lambda: ownlimits.unset(session.config, address))
         if delete_mail:
             attempt(problems, "Couldn't delete the mail", lambda: mailbox.delete_mail(session.config, home))
             removed = attempt(problems, "Couldn't delete what webmail keeps for the account",

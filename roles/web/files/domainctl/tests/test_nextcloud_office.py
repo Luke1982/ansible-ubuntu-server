@@ -9,7 +9,9 @@ import pytest
 
 from domainctl.core import collabora
 from serverctl import system
-from test_nextcloud_cli import made, occ, run, scw, server  # noqa: F401 - the fixtures of the Nextcloud tests
+from test_nextcloud_cli import (  # noqa: F401 - the fixtures of the Nextcloud tests
+    HERE, _Resolver, made, occ, run, scw, server,
+)
 
 COOLWSD = """<!-- The settings of coolwsd, with a comment at the top. -->
 <config>
@@ -170,3 +172,33 @@ def test_doctor_says_when_the_built_in_code_server_came_back(server, occ):
     occ.apps["richdocumentscode"] = "enabled"
     result = run("nextcloud", "doctor", "cloud.example.nl")
     assert "built-in CODE server is installed" in " ".join(result.output.split())
+
+
+def test_list_as_json_says_which_have_office(office, monkeypatch):
+    monkeypatch.setitem(_Resolver.answers, "files.example.nl", HERE)
+    run("nextcloud", "add", "cloud.example.nl")
+    run("nextcloud", "add", "files.example.nl")
+    run("nextcloud", "office", "cloud.example.nl", "--yes")
+
+    result = run("nextcloud", "list", "--json")
+
+    cloud, files = json.loads(result.stdout)
+    assert (cloud["domain"], cloud["office"]) == ("cloud.example.nl", True)
+    assert (files["domain"], files["office"]) == ("files.example.nl", False)
+    assert set(cloud) == {"name", "domain", "version", "certificate", "office"} and cloud["version"]
+
+
+def test_list_as_json_on_a_server_without_collabora(server):
+    run("nextcloud", "add", "cloud.example.nl")
+    assert json.loads(run("nextcloud", "list", "--json").stdout)[0]["office"] is None
+
+
+def test_doctor_as_json(office, monkeypatch):
+    monkeypatch.setitem(_Resolver.answers, "files.example.nl", HERE)
+    run("nextcloud", "add", "cloud.example.nl")
+    run("nextcloud", "add", "files.example.nl")
+
+    checks = json.loads(run("nextcloud", "doctor", "cloud.example.nl", "--json").stdout)
+
+    assert {each["nextcloud"] for each in checks} == {"cloud.example.nl"}
+    assert all(set(each) == {"nextcloud", "name", "status", "detail"} for each in checks) and len(checks) > 3

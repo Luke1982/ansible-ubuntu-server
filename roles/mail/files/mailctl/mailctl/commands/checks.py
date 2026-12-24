@@ -218,4 +218,8 @@ def offer_the_certificate(session: Session, domain: str, yes: bool = False) -> b
     if points_here is None:
         ui.note(f"Add it once {host} points to this server with: mailctl certificate sync")
         return False
+    if not yes and not ui.interactive():
+        # The domain or the account it is offered with is there already, so a script shouldn't end with an error here.
+        ui.note("Add it with: mailctl certificate sync")
+        return False
     return ui.decide(f"Put {host} in this server's certificate now?", True if yes else None, "--yes", default=True)

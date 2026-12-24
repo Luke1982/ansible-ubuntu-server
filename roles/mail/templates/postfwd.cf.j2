@@ -7,15 +7,9 @@
 #
 # A rate() rule under its limit lets evaluation continue with the next rule;
 # the first rule over its limit answers with its 450.
-{% for rule in mail_postfwd_rules_first %}
-{% if rule.comment is defined %}
-# {{ rule.comment }}
-{% endif %}
-{{ rule.rule }}
-{% endfor %}
-{% if mail_postfwd_rules_first %}
 #
-{% endif %}
+# postfwd reads postfwd-first.cf (mail_postfwd_rules_first) and then
+# postfwd-own.cf (mailctl limit) before this file.
 {% for account, limits in mail_send_limits_by_account.items() %}
 {% set account_index = loop.index %}
 {% for limit in limits %}

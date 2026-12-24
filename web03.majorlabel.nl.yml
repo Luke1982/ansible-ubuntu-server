@@ -12,6 +12,8 @@
     web_pisignage: true
     # Nextclouds with their files at Scaleway (domainctl nextcloud).
     web_nextcloud: true
+    # The CRM (crm.majorlabel.nl) works on domains, mailboxes and sites with this server's tools (crm-gateway).
+    web_crm_user: crmmajorlabel
 
 - name: Deploy database server on web03.majorlabel.nl
   become: yes

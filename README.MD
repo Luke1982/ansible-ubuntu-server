@@ -446,6 +446,10 @@ Web servers get `domainctl`, a command-line tool for the sites on the server. Ru
 | `domainctl dns credentials` | A TransIP login: the first, another account's, or a new key for one already saved. Shared with mailctl and officectl. A domain in another TransIP account needs that account's login; each domain is published with the account it is in |
 | `domainctl dns accounts` | The TransIP logins on this server, and whether TransIP accepts each |
 | `domainctl dns forget LOGIN` | Removes a TransIP login and its key from this server |
+| `domainctl dns list DOMAIN` | The domain's DNS records at TransIP. `--json` for a program to read |
+| `domainctl dns add DOMAIN NAME TYPE CONTENT` | Adds one record; `--expire` sets its TTL in seconds |
+| `domainctl dns change DOMAIN NAME TYPE CONTENT` | Changes one record, with `--new-name`, `--new-type`, `--new-content` and `--new-expire` |
+| `domainctl dns remove DOMAIN NAME TYPE CONTENT` | Removes one record, after asking (`--yes` doesn't ask) |
 | `domainctl wp install USER` | Installs WordPress on a site with wp-cli: its own database and MariaDB user, and the WP fail2ban plugin |
 | `domainctl wp check [--fix]` | Which WordPress sites have WP fail2ban active; `--fix` installs and activates it where it isn't |
 | `domainctl database add USER` | A MariaDB database and a user of the same name for a site that is not WordPress, with `--dump FILE` read into it. It says the password once and writes it nowhere: such a site keeps its settings in a file of its own, which nothing here can read. A dump inside the web root is moved out of it afterwards, since everything there can be downloaded |
@@ -574,7 +578,7 @@ Scaleway:
 | `domainctl nextcloud credentials` | The Scaleway key each Nextcloud's project, key and bucket are made with, once per server (below). Checked with Scaleway, kept in `/etc/domainctl/scaleway.json`, readable by root alone |
 | `domainctl nextcloud add cloud.example.nl` | A Nextcloud with its own Linux user, database, PHP pool, virtual host, certificate, background jobs, and an empty bucket (`nextcloud-cloud-example-nl` unless `--bucket` says otherwise) in a project of its own at Scaleway, with a key that may only use that project. Says the first administrator's password once. Run it again to finish or repair one |
 | `domainctl nextcloud import DOMAIN --from DIR` | Brings in an existing Nextcloud, from another server or set up by hand on this one (below) |
-| `domainctl nextcloud list` | The Nextclouds with their domain, version and certificate |
+| `domainctl nextcloud list` | The Nextclouds with their domain, version and certificate. `--json`, also on `doctor`, for a program to read |
 | `domainctl nextcloud doctor [NAME]` | DNS, certificate, permissions, settings, background jobs, the bucket, and every warning Nextcloud's own overview page has (`occ setupchecks`) |
 | `domainctl nextcloud occ NAME ...` | Nextcloud's own `occ`, as the user its PHP runs as |
 | `domainctl nextcloud office NAME [--off]` | Gives a Nextcloud Office in this server's Collabora, or takes it away again (below) |
@@ -710,7 +714,7 @@ explains it with an example.
 |---------|-------------|
 | `officectl endpoint` | Sets Collabora's own site up: its DNS record, its Let's Encrypt certificate, and the settings that put OpenLiteSpeed in front of it. The playbook runs this |
 | `officectl add NAME` | A Nextcloud at `NAME.office.<domain>`: a Linux user, a database, a PHP pool of its own, a virtual host with a certificate, the background jobs, and Collabora switched on in it. Says the first administrator's password once |
-| `officectl list` | The Nextclouds with their address, version and certificate |
+| `officectl list` | The Nextclouds with their address, version and certificate. `--json`, also on `doctor`, for a program to read |
 | `officectl doctor [NAME]` | How Collabora and each Nextcloud are doing: names, certificates, permissions, settings, the editor and the background jobs |
 | `officectl occ NAME ...` | Nextcloud's own `occ` for one of them, as the user its PHP runs as. Everything after the name is handed to `occ` as it is |
 | `officectl update [NAME]` | Puts the newest Nextcloud in place and brings its database up to date. All of them when no name is given |
@@ -725,7 +729,8 @@ the websocket a document is edited over. That site serves one thing itself, Let'
 
 Collabora only opens documents for the Nextclouds listed in its own settings, and officectl keeps that list: it
 holds the Nextclouds on this server and nothing else, so a host added to it by hand is taken out again on the
-next run. A Nextcloud that officectl didn't make -- an older one, set up by hand at a name of its own -- belongs
+next run. Those of domainctl stay in or out as `domainctl nextcloud office` left them. A Nextcloud neither of them
+made -- an older one, set up by hand at a name of its own -- belongs
 in `office_other_nextclouds` in the inventory file, or it loses Collabora on the first run.
 
 Collabora's settings file is its own long, documented one; officectl changes the handful of values this server
@@ -804,16 +809,36 @@ shares `shared/serverctl` with `domainctl` and `mailctl`.
 pytest shared/tests roles/office/files/officectl/tests
 ```
 
+## Working on domains, mail, sites and Nextclouds from the CRM
+
+The MajorLabel CRM is a graphical interface for part of `domainctl`, `mailctl` and `officectl`. Set `web_crm_user` in the server's
+playbook to the Linux user that owns the CRM's folder, and the playbook installs `/usr/local/sbin/crm-gateway` with a
+sudoers file that lets that user, and nobody else, start it as root, without arguments. Leave it empty on every other
+server.
+
+The gateway reads one question as JSON and runs one command from the fixed list at the top of its source (`ACTIONS`). It
+can read and change DNS records, list the mail domains, add accounts and forwards, change passwords and sizes, change the
+spam settings and sending limits of an account or a domain (not those of the whole server), publish a mail domain's DNS
+records, check, set up and repair a site, list and check the Nextclouds, and give one of domainctl's Nextclouds Office or
+take it away. It can't delete a site, a Nextcloud, a mail domain or stored mail.
+
+The CRM's pages run as `nobody`, like every other site, so they don't start the gateway themselves. They leave a task in the
+CRM's database, which the CRM's cron job picks up as `web_crm_user`. Never set `web_crm_user` to `nobody`: every site on
+the server could then start the gateway.
+
 ## Managing mail with mailctl
 
-Mail servers get `mailctl`, a command-line tool for the mail domains, addresses, forwards, DKIM keys, DNS records and spam settings. Run it as root on the server; `mailctl --help` lists everything, and `--help` on a command explains it with an example.
+Mail servers get `mailctl`, a command-line tool for the mail domains, addresses, forwards, DKIM keys, DNS records, spam settings and sending limits. Run it as root on the server; `mailctl --help` lists everything, and `--help` on a command explains it with an example.
 
 | Command | What it does |
 |---------|-------------|
 | `mailctl domain add example.nl` | Adds a domain, creates its DKIM key and shows the DNS records to publish |
+| `mailctl domain show example.nl` | The domain's accounts with their size and last login, and its forwards. `--json` for a program to read |
+| `mailctl domain list` | All domains with their number of accounts and forwards. With `--json` everything `domain show --json` gives, for every domain at once: accounts, sizes, last logins, forwards, spam settings and sending limits |
 | `mailctl address add info@example.nl` | Creates an account; asks for the password |
+| `mailctl address list` | All accounts, or those of one domain, with their size and last login. `--json` for a program to read |
 | `mailctl address import accounts.json` | Creates the accounts in a JSON file of addresses and passwords, for moving a server to this one |
-| `mailctl import mailserver.json` | Creates the domains, accounts, forwards, spam settings and filters in a JSON file from another server (below) |
+| `mailctl import mailserver.json` | Creates the domains, accounts, forwards, spam settings, own sending limits and filters in a JSON file from another server (below) |
 | `mailctl export mailserver.json` | Writes all of those from this server to a JSON file, for `mailctl import` on another one |
 | `mailctl forward add sales@example.nl info@example.nl` | Forwards mail for an address |
 | `mailctl status info@example.nl` | Folders, last logins, sending against the limits, recent bounces |
@@ -824,6 +849,7 @@ Mail servers get `mailctl`, a command-line tool for the mail domains, addresses,
 | `mailctl autodiscover publish example.nl` | Lets Thunderbird and Outlook find the domain's mail settings by themselves (below) |
 | `mailctl certificate sync` | Puts the hostname and every `mail.DOMAIN` that points here in one certificate, and makes Postfix and Dovecot read it (below). Run it by hand; the playbook only says to |
 | `mailctl spam set example.nl required_score 4` | Changes a spam setting for an account, a domain or the whole server |
+| `mailctl limit set info@example.nl --hour 200 --day 2000` | Gives an account or a domain a sending limit of its own; `limit show` and `limit unset` go with it (below) |
 | `mailctl spam learn` | Teaches SpamAssassin from everybody's Junk folder and inbox; runs every night by itself (below) |
 | `mailctl queue check` | Mails `mail_queue_warn_to` who sends the mail waiting in Postfix's queue once 100 messages or more are waiting, and who ran into a sending limit in the last hour; runs every 10 minutes by itself |
 | `mailctl filters show info@example.nl` | Shows an account's mail filters |
@@ -929,6 +955,21 @@ mailctl address add info@example.nl --quota 90G
 The limit is kept in the database (`virtual_users.quota`), which Dovecot reads with the account itself, so nothing has to be restarted; mailctl tells Dovecot to forget what it cached. `mailctl status ADDRESS` shows how full the mailbox is, mail programs and webmail show it too, and `mailctl doctor` warns about every mailbox over 85%. The account itself gets a mail at 85% and at 95%, in Dutch and English, from `mail_quota_warn_from`.
 
 A full mailbox refuses new mail with "552 Mailbox full", which the sender hears about at once; the message that crosses the limit is still let in, so nothing is lost on the way. `mailctl export` and `mailctl import` carry the limits, so moving a server keeps them.
+
+### How many recipients an account may send to
+
+An account may send to 30 recipients an hour and 300 a day (`mail_send_limits`), and all accounts of a domain together to 100 and 1000 (`mail_domain_send_limits`). An account or a domain that needs more gets its own:
+
+```bash
+mailctl limit show                                          # the normal limits, and everyone with their own
+mailctl limit set news@example.nl --hour 500 --day 2000
+mailctl limit set example.nl --hour 300 --day 3000          # all its accounts together
+mailctl limit unset news@example.nl                         # the normal limit again
+```
+
+An account with its own limit no longer counts towards its domain's, so for a newsletter it is enough to raise the limit of the account that sends it. A domain's limit leaves that of each account as it is.
+
+mailctl keeps these in `/etc/mailctl/send-limits.json` and writes them as rules to `/etc/postfix/postfwd-own.cf`. postfwd reads `postfwd-first.cf` (`mail_postfwd_rules_first`), then that file, and then `postfwd.cf` with the limits of the playbook, so what is set with mailctl also goes before `mail_send_limits_by_account`. A change counts at once and nobody's count starts again. A playbook run keeps them (`mailctl limit sync`), and so do `mailctl export` and `mailctl import`.
 
 ### How big a message may be
 

@@ -7,7 +7,7 @@ from typing import Annotated, Optional
 import typer
 
 from .. import ui
-from ..core import activity, domains, mailbox, names
+from ..core import activity, domains, mailbox, names, ownlimits
 from ..core.errors import MailctlError
 from ..session import Session, open_session
 from . import checks
@@ -87,7 +87,7 @@ def _logins(logins: list[activity.Login], now: datetime) -> None:
 
 def _sending(session: Session, address: str, now: datetime) -> None:
     log = activity.MailLog(session.config.mail_logs)
-    sending = activity.sending(address, session.config.limits_for(address), log, now)
+    sending = activity.sending(address, ownlimits.applied(session.config, address).limits, log, now)
     for path in log.unreadable:
         ui.warn(f"Can't read {path}, so these numbers may be incomplete.", indent=2)
     if not log.found and not log.unreadable:

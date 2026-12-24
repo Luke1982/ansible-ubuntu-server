@@ -4,10 +4,10 @@
 _mailctl() {
     local current=${COMP_WORDS[COMP_CWORD]} words=""
     case $COMP_CWORD in
-        1) words="domain address forward dkim dns autodiscover certificate spam filters webmail queue status doctor repair import export --help" ;;
+        1) words="domain address forward dkim dns autodiscover certificate spam limit filters webmail queue status doctor repair import export --help" ;;
         2)
             case ${COMP_WORDS[1]} in
-                domain) words="add list delete" ;;
+                domain) words="add list show delete" ;;
                 address) words="add import list password quota delete" ;;
                 forward) words="add list delete" ;;
                 dkim) words="show create" ;;
@@ -15,6 +15,7 @@ _mailctl() {
                 autodiscover) words="publish" ;;
                 certificate) words="sync" ;;
                 spam) words="show set unset learn skip" ;;
+                limit) words="show set unset sync" ;;
                 filters) words="show adopt import run repair" ;;
                 webmail) words="sync brand" ;;
                 queue) words="check" ;;

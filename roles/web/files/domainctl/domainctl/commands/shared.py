@@ -35,6 +35,7 @@ Webroot = Annotated[Optional[str], typer.Option(
     help="The folder inside the home directory the site is served from, for an application whose pages are "
          "deeper, like public_html/www/public. The site then gets a virtual host of its own. Leave it out to "
          "keep what the site has; give the usual public_html/www to put it back in the shared template.")]
+AsJson = Annotated[bool, typer.Option("--json", help="Print it as JSON, for a program to read.")]
 NoWww = Annotated[bool, typer.Option(
     "--no-www", help="Leave www.DOMAIN out: it isn't looked up, served, or put in the certificate.")]
 

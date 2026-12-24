@@ -4,6 +4,7 @@ Text from users, the database or DNS reaches Rich through text(): it's never rea
 characters are made visible, so a filter script or a DNS record can't steer the terminal.
 """
 
+import json
 import re
 import sys
 import termios
@@ -72,6 +73,11 @@ def error(problem: CtlError) -> None:
     error_console.print(Text.assemble(mark(Status.FAIL), " ", text(problem.message)), soft_wrap=True)
     if problem.hint:
         error_console.print(dim("  " + problem.hint), soft_wrap=True)
+
+
+def data(value: object) -> None:
+    """Prints a value as JSON, for the commands that have --json: for a program to read, so without any markup."""
+    sys.stdout.write(json.dumps(value, ensure_ascii=False) + "\n")
 
 
 def heading(title: str) -> None:

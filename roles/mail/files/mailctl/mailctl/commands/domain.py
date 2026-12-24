@@ -1,11 +1,13 @@
 """mailctl domain: add, list and delete mail domains."""
 
 from .. import ui
-from ..core import addresses, autodiscover, dkim, domains, forwards, mailbox, sogo, webmail
+from ..core import addresses, autodiscover, dkim, domains, forwards, mailbox, overview, ownlimits, sogo, webmail
+from ..core.errors import MailctlError
 from ..session import Session, open_session
 from .checks import offer_the_certificate
 from .shared import (
-    DeleteMail, Domain, Yes, ask_domain, attempt, decide_mail, group, recommended_records, warn_about_incoming_forwards,
+    AsJson, DeleteMail, Domain, Yes, ask_domain, attempt, decide_mail, group, how_full, recommended_records,
+    warn_about_incoming_forwards,
 )
 
 app = group("Add, list and delete mail domains.")
@@ -44,12 +46,17 @@ def create(session: Session, domain: str) -> None:
 
 
 @app.command(name="list")
-def list_domains() -> None:
+def list_domains(as_json: AsJson = False) -> None:
     """List the domains with their number of addresses and forwards, disk usage and DKIM key.
+
+    With --json each domain comes with everything 'mailctl domain show --json' gives.
 
     [dim]Example:[/] mailctl domain list
     """
     with open_session() as session:
+        if as_json:
+            ui.data(overview.of(session.config, session.db))
+            return
         rows = domains.list_domains(session.db)
         keys = set(dkim.key_domains(session.config))
         usage = {row.name: mailbox.disk_usage(mailbox.domain_dir(session.config, row.name)) for row in rows}
@@ -60,6 +67,46 @@ def list_domains() -> None:
     for row in rows:
         ui.add_row(table, row.name, str(row.addresses), str(row.forwards), ui.size(usage[row.name]), ui.yes_no(row.name in keys))
     ui.console.print(table)
+
+
+@app.command()
+def show(domain: Domain = None, as_json: AsJson = False) -> None:
+    """Show one domain: its accounts with how full they are, and its forwards.
+
+    With --json a domain that isn't on this server is an answer too, and not an error.
+
+    [dim]Example:[/] mailctl domain show example.nl
+    """
+    with open_session() as session:
+        domain = ask_domain(domain)
+        if as_json and not domains.exists(session.db, domain):
+            ui.data({"domain": domain, "here": False})
+            return
+        domains.require(session.db, domain)
+        if as_json:
+            ui.data(overview.of(session.config, session.db, domain)[0])
+            return
+        accounts = [(address, _held(session, address)) for address in addresses.list_addresses(session.db, domain)]
+        rows = forwards.list_forwards(session.db, domain)
+        has_key = dkim.has_key(session.config, domain)
+    ui.heading(domain)
+    for address, held in accounts:
+        ui.line(address, "  ", ui.dim(how_full(held)), indent=2)
+    for row in rows:
+        ui.line(f"{row.source} → {row.destination}", indent=2)
+    if not accounts and not rows:
+        ui.note("It has no accounts and no forwards yet.", indent=2)
+    if not has_key:
+        ui.note(f"It has no DKIM key yet. Create it with: mailctl dkim create {domain}", indent=2)
+
+
+def _held(session: Session, address: str) -> mailbox.Quota:
+    """What the mailbox holds as Dovecot counts it, or else what its files take up."""
+    try:
+        found = mailbox.quota(address)
+    except MailctlError:
+        found = None
+    return found or mailbox.Quota(mailbox.disk_usage(mailbox.home_dir(session.config, address)))
 
 
 @app.command()
@@ -95,6 +142,8 @@ def delete(domain: Domain = None, delete_mail: DeleteMail = None, yes: Yes = Fal
                 removed = attempt(problems, f"Couldn't delete what webmail keeps for {account}",
                                   lambda account=account: sogo.remove_user(session.db, account))
                 webmail_data += bool(removed and (removed.folders or removed.settings))
+        attempt(problems, "Couldn't forget its sending limits",
+                lambda: ownlimits.unset(session.config, domain, *accounts))
         attempt(problems, "Couldn't delete the DKIM key", lambda: dkim.delete_key(session.config, domain))
         attempt(problems, "Couldn't update OpenDKIM", lambda: dkim.update_opendkim(session.config))
         had_site = attempt(problems, "Couldn't remove the autodiscover site",

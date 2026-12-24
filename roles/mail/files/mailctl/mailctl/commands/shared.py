@@ -25,6 +25,7 @@ DomainFilter = Annotated[Optional[str], typer.Argument(
     metavar="[DOMAIN]", help="Only show this domain.", show_default=False)]
 Address = Annotated[Optional[str], typer.Argument(
     metavar="[ADDRESS]", help="An e-mail address, like info@example.nl. Asked for when left out.", show_default=False)]
+AsJson = Annotated[bool, typer.Option("--json", help="Print it as JSON, for a program to read.")]
 Yes = Annotated[bool, typer.Option("--yes", "-y", help="Don't ask for confirmation.")]
 DeleteMail = Annotated[Optional[bool], typer.Option(
     "--delete-mail/--keep-mail", help="Delete or keep the stored mail. Asked for when left out.", show_default=False)]

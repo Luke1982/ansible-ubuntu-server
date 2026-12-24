@@ -1,4 +1,4 @@
-"""A mail server in one JSON file: its domains, accounts, forwards, spam settings and filters, to move them to
+"""A mail server in one JSON file: its domains, accounts, forwards, spam settings, sending limits and filters, to move them to
 another server. mailctl export writes it, and export-mailserver.sh writes the same from a server without mailctl.
 
     {
@@ -9,6 +9,7 @@ another server. mailctl export writes it, and export-mailserver.sh writes the sa
       "forwards": [{"source": "sales@example.nl", "destination": "info@example.nl", "send_as": true}],
       "spam": [{"target": "server", "setting": "required_score", "value": "5"},
                {"target": "example.nl", "setting": "welcomelist_from", "value": "*@partner.nl"}],
+      "limits": [{"target": "info@example.nl", "recipients": 500, "seconds": 3600}],
       "sieve": [{"address": "info@example.nl", "name": "roundcube", "active": true, "content": "require ..."}]
     }
 
@@ -18,18 +19,19 @@ The file is read and checked whole, so a mistake in it is found before anything 
 """
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import addresses, forwards, names, sieve, spam
+from . import addresses, forwards, names, ownlimits, sieve, spam
+from .config import SendLimit
 from .db import Database
 from .errors import MailctlError
 from .mailbox import SieveScript
 
 VERSION = 1
 MAX_SIZE = 256 << 20  # bytes; filters make the file bigger than a list of accounts, but not this big
-_PARTS = ("version", "domains", "addresses", "forwards", "spam", "sieve")
+_PARTS = ("version", "domains", "addresses", "forwards", "spam", "limits", "sieve")
 
 
 @dataclass(frozen=True)
@@ -69,15 +71,15 @@ class Contents:
     forwards: list[Forward] = field(default_factory=list)
     spam: list[SpamValue] = field(default_factory=list)
     filters: list[Filter] = field(default_factory=list)
+    limits: dict[str, ownlimits.Limits] = field(default_factory=dict)  # by address or domain
 
     def needed_domains(self) -> set[str]:
         """The domains the file's accounts, forwards and settings belong to."""
         needed = set(self.domains)
         needed |= {names.split(account.address)[1] for account in self.accounts}
         needed |= {names.split(forward.source)[1] for forward in self.forwards}
-        for value in self.spam:
-            if value.target != spam.SERVER:
-                needed.add(names.split(value.target)[1] if names.is_address(value.target) else value.target)
+        for target in [value.target for value in self.spam if value.target != spam.SERVER] + list(self.limits):
+            needed.add(names.split(target)[1] if names.is_address(target) else target)
         return needed
 
 
@@ -100,6 +102,9 @@ def read(path: Path) -> Contents:
         spam=[value for entry, place in _list(loaded, "spam") for value in _spam_values(entry, place)],
         filters=[_filter(entry, place) for entry, place in _list(loaded, "sieve")],
     )
+    for entry, place in _list(loaded, "limits"):
+        target, limit = _limit(entry, place)
+        contents.limits[target] = (*contents.limits.get(target, ()), limit)
     _check_together(path, contents)
     # A forward to itself is how the other server kept a copy in the mailbox; adding the forwards does that here.
     contents.forwards = list(dict.fromkeys(forward for forward in contents.forwards
@@ -109,8 +114,10 @@ def read(path: Path) -> Contents:
     return contents
 
 
-def collect(db: Database, filters_of: Callable[[str], list[SieveScript]]) -> dict:
-    """This server's contents in the shape read() reads, with the accounts' filters as filters_of gives them."""
+def collect(db: Database, filters_of: Callable[[str], list[SieveScript]],
+            limits: Mapping[str, ownlimits.Limits] | None = None) -> dict:
+    """This server's contents in the shape read() reads, with the accounts' filters as filters_of gives them and the
+    limits set with mailctl limit."""
     accounts = db.rows("SELECT email, password, quota FROM virtual_users ORDER BY email")
     preferences = db.rows("SELECT username, preference, value FROM spamassassin.userpref ORDER BY prefid")
     return {
@@ -122,6 +129,9 @@ def collect(db: Database, filters_of: Callable[[str], list[SieveScript]]) -> dic
                      for forward in forwards.list_forwards(db)],
         "spam": [{"target": spam.target_of(row["username"]), "setting": row["preference"], "value": row["value"]}
                  for row in preferences],
+        # Left out when there are none, so a mailctl from before them reads the file too.
+        **({"limits": [{"target": target, "recipients": limit.recipients, "seconds": limit.seconds}
+                       for target, several in limits.items() for limit in several]} if limits else {}),
         "sieve": [{"address": row["email"], "name": script.name, "active": script.active, "content": script.content}
                   for row in accounts for script in filters_of(row["email"])],
     }
@@ -214,6 +224,17 @@ def _spam_values(entry: object, place: str) -> list[SpamValue]:
         raise MailctlError(f"{place.capitalize()} ({setting or 'no setting'}) is empty or longer than "
                            f"{spam.MAX_VALUE_LENGTH} characters.")
     return [SpamValue(target, setting, value)]
+
+
+def _limit(entry: object, place: str) -> tuple[str, SendLimit]:
+    entry = _object(entry, place, "a sending limit")
+    target = _text(entry, "target", place)
+    target = _checked(place, lambda: names.address(target) if names.is_address(target) else names.domain(target))
+    for key in ("recipients", "seconds"):
+        value = entry.get(key)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+            raise MailctlError(f'"{key}" in {place} should be a whole number from 1.')
+    return target, SendLimit(entry["recipients"], entry["seconds"])
 
 
 def _filter(entry: object, place: str) -> Filter:

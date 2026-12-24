@@ -3,6 +3,7 @@
 import pytest
 
 from officectl.core import collabora
+from serverctl import openlitespeed
 from serverctl.errors import CtlError
 
 
@@ -142,3 +143,19 @@ def test_taking_the_last_nextcloud_away_leaves_the_one_officectl_did_not_make(co
     collabora.configure(settings, ["acme.office.example.nl"])
     collabora.configure(settings, [])
     assert hosts_of(settings) == [r"https://nc\.example\.nl:443"]
+
+
+def test_a_nextcloud_of_domainctl_stays_as_domainctl_left_it(config):
+    """domainctl decides whether its own Nextclouds have Office, so sync neither takes one out nor lets one in."""
+    with open(config.ols_root / "conf" / "httpd_config.conf", "a", encoding="utf-8") as settings:
+        for name in ("cloud", "files"):
+            settings.write(f"\nvirtualhost {name} {{\n  note                    "
+                           f"{openlitespeed.DOMAINCTL_NEXTCLOUD}{name}.example.nl\n}}\n")
+    document = collabora.read(config.coolwsd_config)
+    collabora.apply(document, config, ["cloud.example.nl", "gone.example.nl"])
+    collabora.write(config.coolwsd_config, document)
+
+    collabora.configure(config, ["acme.office.example.nl"])
+
+    assert hosts_of(config) == [r"https://acme\.office\.example\.nl:443", r"https://cloud\.example\.nl:443"]
+    assert not collabora.configure(config, ["acme.office.example.nl"])

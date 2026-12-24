@@ -26,7 +26,7 @@ from serverctl.openlitespeed import VirtualHost
 
 from ..config import TOOL, Config
 
-NOTE = "Managed by domainctl: the Nextcloud at "  # and its domain
+NOTE = openlitespeed.DOMAINCTL_NEXTCLOUD
 HEADER = "# Written by domainctl. Changes are overwritten.\n"
 PHP_HEADER = "; Written by domainctl. Changes are overwritten.\n"
 PHP_SETTINGS_FILE = "60-nextcloud.ini"
