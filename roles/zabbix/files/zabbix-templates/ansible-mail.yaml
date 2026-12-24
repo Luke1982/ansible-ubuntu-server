@@ -1,0 +1,90 @@
+zabbix_export:
+  version: '8.0'
+  template_groups:
+    - uuid: 5a8c2d0e7b6f4c1e9d3a2b4c6e8f0a1b
+      name: Templates/Ansible
+  templates:
+    - uuid: e5165c79d7d94795b01ce386c6216e91
+      template: 'Ansible mail'
+      name: 'Ansible mail'
+      description: |
+        The mail server the mail role sets up: Postfix's queue, the sending limits, and the spam blocklists. The
+        zabbix role imports it and links it to its own host when that runs the mail role. The agent's side is in
+        roles/mail/tasks/setup-zabbix.yml.
+      groups:
+        - name: Templates/Ansible
+      items:
+        - uuid: 2960fd502fd14015ae9a63fce733cac7
+          name: 'Postfix queue'
+          key: ansible.mail.queue
+          delay: 5m
+          history: '0'
+          value_type: TEXT
+          description: 'Postfix''s queue in figures (zabbix-mail-queue), with the number mailctl queue check warns from.'
+        - uuid: 9ffcfb014a1c4240943dd1e2aee3c8ed
+          name: 'Postfix queue: messages'
+          type: DEPENDENT
+          key: ansible.mail.queue.total
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.total
+          master_item:
+            key: ansible.mail.queue
+        - uuid: 4d7c3e6d404f47c2af857551838c06f3
+          name: 'Postfix queue: put off after a failed attempt'
+          type: DEPENDENT
+          key: ansible.mail.queue.deferred
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.deferred
+          master_item:
+            key: ansible.mail.queue
+        - uuid: addd7a8b27a94bf68ecb1d4e6b780835
+          name: 'Postfix queue: the most to have before warning'
+          type: DEPENDENT
+          key: ansible.mail.queue.warn_at
+          description: 'mail_queue_warn_at in the mail role.'
+          preprocessing:
+            - type: JSONPATH
+              parameters:
+                - $.warn_at
+            - type: DISCARD_UNCHANGED_HEARTBEAT
+              parameters:
+                - 1d
+          master_item:
+            key: ansible.mail.queue
+        - uuid: d15c346186084fba9d93145df2654518
+          name: 'Sending limits reached'
+          type: ZABBIX_ACTIVE
+          key: 'logrt["/var/log/^mail\.log$","Sending limit reached",,,skip]'
+          value_type: LOG
+          description: 'Postfix''s log line for every recipient refused because its sender ran into a sending limit (postfwd).'
+          triggers:
+            - uuid: 15b46c0f497f4d3a812c78c8f90e03d2
+              expression: 'nodata(/Ansible mail/logrt["/var/log/^mail\.log$","Sending limit reached",,,skip],1h)=0'
+              name: 'Someone ran into a sending limit in the last hour'
+              event_name: 'Sending limit reached: {ITEM.VALUE}'
+              priority: WARNING
+              description: 'An account, a domain or a website sent more than it may. Many at once from one account is most often a stolen password. mailctl queue check mails who it was.'
+        - uuid: aef7368a75394d889eddccb522e571e0
+          name: 'Spam blocklists listing this server'
+          key: ansible.mail.blocklists
+          delay: 30m
+          value_type: CHAR
+          description: 'The blocklists in mail_zabbix_blocklists that list the address this server sends from (zabbix-mail-blocklists).'
+          triggers:
+            - uuid: 1a05611423ba4eaaba8aca1f92893732
+              expression: 'length(last(/Ansible mail/ansible.mail.blocklists))>0'
+              name: 'This server is on a spam blocklist'
+              event_name: 'This server is on a spam blocklist: {ITEM.LASTVALUE}'
+              priority: HIGH
+              description: 'Mail to many domains is now refused or lands in spam. Find who sent the spam (a stolen password, most often), stop it, and ask the list to remove the address.'
+  triggers:
+    - uuid: 549f849f8a6543c8993ef47a38401ca8
+      expression: 'min(/Ansible mail/ansible.mail.queue.total,15m)>last(/Ansible mail/ansible.mail.queue.warn_at)'
+      name: 'Too much mail waits in Postfix''s queue'
+      event_name: 'Postfix''s queue holds {ITEM.LASTVALUE1} messages, more than {ITEM.LASTVALUE2}'
+      priority: AVERAGE
+      description: 'For a quarter of an hour. "mailctl queue" shows what waits and why: a sender sending too much, or a receiving server that refuses this one.'

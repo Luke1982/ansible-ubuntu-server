@@ -1,7 +1,9 @@
 # {{ ansible_managed }}
 # The settings of the Zabbix server that differ from the package's /etc/zabbix/zabbix_server.conf, which reads
 # this directory last. Readable by root and Zabbix only: it holds the database password.
-DBName={{ zabbix_db_name }}
-DBUser={{ zabbix_db_user }}
 DBPassword={{ zabbix_db_password }}
 DBSocket=/run/mysqld/mysqld.sock
+{% if zabbix_mobile_app_eula %}
+# The bridge adapter, for the app on phones (tasks/mobile-app.yml).
+BridgeAdapterURL=http://127.0.0.1:10054/rpc
+{% endif %}

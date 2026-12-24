@@ -1,0 +1,178 @@
+#!/usr/bin/python3
+"""Brings the Zabbix server's own setup in line with the zabbix role, through Zabbix's API.
+
+Started by the role with its settings file (zabbix-ansible-setup.json.j2), which says what to do:
+  - import the templates in templates_dir, when they differ from Zabbix's copies
+  - link the templates in link to the host hostname, and set its macros
+  - have the action report_action report problems from report_severity up, and every service that stopped
+    (the template report_stopped_services finds them)
+  - enable the media type "Push notification", when push is true
+
+It logs in with an API token of its own, made the first time with Admin's password from admin_password_file and
+kept in token_file. Changing Admin's password later doesn't stop it; to make a new token, delete token_file. Says
+"Changed: ..." for everything it changed, and nothing else on success.
+"""
+import glob
+import json
+import os
+import ssl
+import sys
+import urllib.request
+
+IMPORT_RULES = {
+    "template_groups": {"createMissing": True, "updateExisting": True},
+    "templates": {"createMissing": True, "updateExisting": True},
+    "items": {"createMissing": True, "updateExisting": True, "deleteMissing": True},
+    "triggers": {"createMissing": True, "updateExisting": True, "deleteMissing": True},
+    "discoveryRules": {"createMissing": True, "updateExisting": True, "deleteMissing": True},
+}
+# Action conditions: their types and operators, as the API numbers them.
+TRIGGER_SEVERITY, TEMPLATE, TAG_VALUE = 4, 13, 26
+EQUALS, AT_LEAST = 0, 5
+CONDITION_FIELDS = ("conditiontype", "operator", "value", "value2", "formulaid")
+CUSTOM_FORMULA = "3"
+# The status of an action and of a media type alike.
+ENABLED = "0"
+TOKEN_NAME = "Ansible"
+
+
+class Api:
+    """Zabbix's API on this server. It is asked over localhost, where its certificate is no proof of anything."""
+
+    def __init__(self, url, host):
+        self.url, self.host, self.token = url, host, None
+        self.context = ssl.create_default_context()
+        self.context.check_hostname = False
+        self.context.verify_mode = ssl.CERT_NONE
+
+    def __call__(self, method, params):
+        headers = {"Content-Type": "application/json-rpc", "Host": self.host}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        body = json.dumps({"jsonrpc": "2.0", "method": method, "params": params, "id": 1}).encode()
+        request = urllib.request.Request(self.url, body, headers)
+        with urllib.request.urlopen(request, context=self.context, timeout=60) as response:
+            answer = json.load(response)
+        if "error" in answer:
+            raise SystemExit(f"{method}: {answer['error']['message']} {answer['error']['data']}")
+        return answer["result"]
+
+
+def log_in(api, settings):
+    if os.path.exists(settings["token_file"]):
+        with open(settings["token_file"]) as kept:
+            api.token = kept.read().strip()
+        return
+    password = admin_password(settings["admin_password_file"])
+    api.token = api("user.login", {"username": "Admin", "password": password})
+    admin = api("user.get", {"output": ["userid"], "filter": {"username": "Admin"}})[0]["userid"]
+    # One left from before token_file was deleted: its secret is lost, and the name has to be free.
+    lost = api("token.get", {"output": ["tokenid"], "userids": [admin], "filter": {"name": TOKEN_NAME}})
+    if lost:
+        api("token.delete", [old["tokenid"] for old in lost])
+    tokenid = api("token.create", {"name": TOKEN_NAME, "userid": admin})["tokenids"][0]
+    token = api("token.generate", [tokenid])[0]["token"]
+    api("user.logout", [])
+    with open(os.open(settings["token_file"], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as kept:
+        kept.write(token + "\n")
+    api.token = token
+    print(f"Changed: Ansible's API token, in {settings['token_file']}")
+
+
+def admin_password(path):
+    with open(path) as written:
+        for line in written:
+            if line.startswith("password"):
+                return line.split(None, 1)[1].strip()
+    raise SystemExit(f"{path} holds no password for Admin: put Admin's password in it as \"password  ...\".")
+
+
+def import_templates(api, directory):
+    for path in sorted(glob.glob(f"{directory}/*.yaml")):
+        with open(path) as template:
+            source = template.read()
+        params = {"format": "yaml", "rules": IMPORT_RULES, "source": source}
+        if api("configuration.importcompare", params):
+            api("configuration.import", params)
+            print(f"Changed: imported {path}")
+
+
+def link_templates(api, settings):
+    host = api("host.get", {"output": ["hostid"], "filter": {"host": settings["hostname"]},
+                            "selectParentTemplates": ["host"], "selectMacros": ["macro", "value"]})
+    if not host:
+        raise SystemExit(f"Zabbix has no host {settings['hostname']}.")
+    host = host[0]
+    missing = sorted(set(settings["link"]) - {template["host"] for template in host["parentTemplates"]})
+    if missing:
+        templates = api("template.get", {"output": ["templateid"], "filter": {"host": missing}})
+        if len(templates) != len(missing):
+            raise SystemExit(f"Zabbix lacks one of the templates {', '.join(missing)}.")
+        api("host.massadd", {"hosts": [{"hostid": host["hostid"]}], "templates": templates})
+        print(f"Changed: linked {', '.join(missing)} to {settings['hostname']}")
+    macros = {macro["macro"]: macro for macro in host["macros"]}
+    for name, value in settings["macros"].items():
+        if name not in macros:
+            api("usermacro.create", {"hostid": host["hostid"], "macro": name, "value": value})
+        elif macros[name]["value"] != value:
+            api("usermacro.update", {"hostmacroid": macros[name]["hostmacroid"], "value": value})
+        else:
+            continue
+        print(f"Changed: {name} is {value} on {settings['hostname']}")
+
+
+def report_problems(api, settings):
+    name, services = settings["report_action"], settings["report_stopped_services"]
+    action = api("action.get", {"output": ["actionid", "status"], "selectFilter": "extend",
+                                "filter": {"name": name}})
+    if not action:
+        raise SystemExit(f"Zabbix has no action \"{name}\".")
+    template = api("template.get", {"output": ["templateid"], "filter": {"host": services}})
+    if not template:
+        raise SystemExit(f"Zabbix has no template \"{services}\".")
+    action = action[0]
+    # A stopped service is only a warning in that template, which tags it with its scope "availability"; its
+    # other triggers (a service that restarted, for one) are left to the severity.
+    wanted = {"evaltype": CUSTOM_FORMULA, "formula": "A or (B and C)", "conditions": [
+        {"conditiontype": TRIGGER_SEVERITY, "operator": AT_LEAST, "value": settings["report_severity"],
+         "formulaid": "A"},
+        {"conditiontype": TEMPLATE, "operator": EQUALS, "value": template[0]["templateid"], "formulaid": "B"},
+        {"conditiontype": TAG_VALUE, "operator": EQUALS, "value": "availability", "value2": "scope",
+         "formulaid": "C"},
+    ]}
+    if action["status"] != ENABLED or filter_of(action["filter"]) != filter_of(wanted):
+        api("action.update", {"actionid": action["actionid"], "status": ENABLED, "filter": wanted})
+        print(f"Changed: \"{name}\" reports from severity {settings['report_severity']} up, and every service"
+              " that stopped")
+
+
+def filter_of(action_filter):
+    """An action's filter in a form to compare: the API hands every number back as a string."""
+    conditions = {tuple(str(condition.get(field, "")) for field in CONDITION_FIELDS)
+                  for condition in action_filter["conditions"]}
+    return str(action_filter["evaltype"]), action_filter["formula"], conditions
+
+
+def enable_push(api):
+    media = api("mediatype.get", {"output": ["mediatypeid", "status"], "filter": {"name": "Push notification"}})
+    if not media:
+        raise SystemExit("Zabbix has no media type \"Push notification\".")
+    if media[0]["status"] != ENABLED:
+        api("mediatype.update", {"mediatypeid": media[0]["mediatypeid"], "status": ENABLED})
+        print("Changed: the media type \"Push notification\" is enabled")
+
+
+def main():
+    with open(sys.argv[1]) as written:
+        settings = json.load(written)
+    api = Api(settings["url"], settings["host"])
+    log_in(api, settings)
+    import_templates(api, settings["templates_dir"])
+    link_templates(api, settings)
+    report_problems(api, settings)
+    if settings["push"]:
+        enable_push(api)
+
+
+if __name__ == "__main__":
+    main()

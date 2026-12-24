@@ -105,6 +105,11 @@ mail_website_user: nobody
 mail_queue_warn_at: 100
 mail_queue_warn_to: info@majorlabel.nl
 
+# The blocklists the Zabbix server's template "Ansible mail" looks this server up in, when Zabbix watches it.
+# Spamhaus is missing on purpose: it doesn't answer public resolvers, which most servers use.
+mail_zabbix_blocklists:
+  - bl.spamcop.net
+  - b.barracudacentral.org
 # SOGo per Ubuntu release: where it comes from, its packages, and where they put
 # SOGo's images, scripts and styles, which OpenLiteSpeed serves directly.
 sogo_releases:

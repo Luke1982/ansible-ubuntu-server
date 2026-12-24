@@ -1,0 +1,27 @@
+---
+# What the zabbix role's template "Ansible mail" asks the agent for: Postfix's queue, and the blocklists that list
+# this server. Both scripts run as the agent's own user. The sending limits it watches in Postfix's log, which the
+# basic role lets the agent read.
+
+- name: Install the scripts that tell Zabbix about the queue and the blocklists
+  copy:
+    src: "zabbix/{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    mode: 0755
+    owner: root
+    group: root
+  loop:
+    - zabbix-mail-queue
+    - zabbix-mail-blocklists
+
+- name: Tell the Zabbix agent how to look at the mail
+  copy:
+    dest: /etc/zabbix/zabbix_agent2.d/ansible-mail.conf
+    mode: 0644
+    owner: root
+    group: root
+    content: |
+      # Written by Ansible (roles/mail/tasks/setup-zabbix.yml), for the zabbix role's template "Ansible mail".
+      UserParameter=ansible.mail.queue,/usr/local/bin/zabbix-mail-queue {{ mail_queue_warn_at }}
+      UserParameter=ansible.mail.blocklists,/usr/local/bin/zabbix-mail-blocklists {{ mail_zabbix_blocklists | join(' ') }}
+  notify: restart zabbix agent

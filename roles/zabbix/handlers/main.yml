@@ -27,6 +27,11 @@
   register: zabbix_php_stopped
   changed_when: "'stopped' in zabbix_php_stopped.stdout"
 
+- name: restart zabbix bridge adapter
+  service:
+    name: zabbix-bridge-adapter
+    state: restarted
+
 # The basic role's firewall, which reads this role's rule in /etc/firewall.d.
 - name: restart firewall
   systemd:

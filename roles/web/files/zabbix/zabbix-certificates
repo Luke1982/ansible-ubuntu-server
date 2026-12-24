@@ -1,0 +1,24 @@
+#!/usr/bin/python3
+"""Let's Encrypt's certificates on this server, for Zabbix to discover: per certificate, the name it is served for.
+
+That is the certificate's own name when it is one of the names in it, else its first name that isn't a wildcard.
+Zabbix asks OpenLiteSpeed for the certificate under that name, so it sees the one the sites really serve. Runs as
+root, through sudo: certbot's directory is readable by root only.
+"""
+import glob
+import json
+import os
+import re
+import subprocess
+
+found = []
+for path in sorted(glob.glob("/etc/letsencrypt/live/*/cert.pem")):
+    certificate = os.path.basename(os.path.dirname(path))
+    extension = subprocess.run(["openssl", "x509", "-in", path, "-noout", "-ext", "subjectAltName"],
+                               capture_output=True, text=True).stdout
+    names = [name for name in re.findall(r"DNS:([^,\s]+)", extension) if not name.startswith("*.")]
+    if names:
+        domain = certificate if certificate in names else names[0]
+        found.append({"{#CERTIFICATE}": certificate, "{#DOMAIN}": domain})
+
+print(json.dumps(found))

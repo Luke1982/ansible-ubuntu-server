@@ -9,6 +9,9 @@
 
 - include_tasks: setup-phpmyadmin.yml
 - include_tasks: setup-backups.yml
+# Only on a server a Zabbix server watches (the basic role's zabbix_server).
+- include_tasks: setup-zabbix.yml
+  when: zabbix_server | default('') | length > 0
 
 # Only when there is none: a server that has been running is tuned to the machine it runs on, and that tuning is
 # nobody's to throw away from here. What is in the file below is a starting point for a new server; on one that

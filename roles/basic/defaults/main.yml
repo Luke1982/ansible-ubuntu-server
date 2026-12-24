@@ -18,10 +18,11 @@ fail2ban_ignore_ips: []
 
 # --- Zabbix --------------------------------------------------------------------
 # The Zabbix server (or proxy) that watches this server: its address, or several separated by commas. Set it in
-# the server's inventory file in private/; without it, the agent is not installed and no port is opened. The
-# agent comes from Ubuntu's own packages (Zabbix agent 2, 7.0 LTS on Ubuntu 26.04), which a Zabbix server of
-# the same version or newer can read.
+# the server's inventory file in private/; without it, the agent is not installed and no port is opened.
 zabbix_server: ""
+# The Zabbix release the agent, and the zabbix role's server, come from: Zabbix's own repository for it, as
+# Ubuntu's packages stay at 7.0. A server reads agents of its own version and older.
+zabbix_version: "8.0"
 # The name the host has in Zabbix: the frontend's "Host name" has to be exactly this, or the active checks the
 # agent sends are thrown away.
 zabbix_hostname: "{{ hostname }}"

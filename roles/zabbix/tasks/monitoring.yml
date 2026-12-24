@@ -1,0 +1,54 @@
+---
+# What Zabbix watches here, and who hears about it, through its API (files/zabbix-ansible-setup): the templates of
+# the roles, linked to this server's own host when the role runs here (its agent's settings are there), and the
+# action that reports problems. Who gets the reports is set per user in the web interface: their phone, their
+# email address.
+
+- name: Look at which roles told the agent what to watch
+  stat:
+    path: "/etc/zabbix/zabbix_agent2.d/{{ item }}"
+  loop:
+    - ansible-web.conf
+    - ansible-mail.conf
+    - plugins.d/mysql-ansible.conf
+  register: zabbix_agent_roles
+
+- name: Create the directories for the API token and the roles' templates
+  file:
+    path: "{{ item }}"
+    state: directory
+    mode: 0700
+    owner: root
+    group: root
+  loop:
+    - "{{ zabbix_ansible_dir }}"
+    - "{{ zabbix_ansible_dir }}/templates"
+
+- name: Copy over the roles' templates
+  copy:
+    src: zabbix-templates/
+    dest: "{{ zabbix_ansible_dir }}/templates/"
+    mode: 0644
+    owner: root
+    group: root
+
+- name: Install the script that sets Zabbix up through its API
+  copy:
+    src: zabbix-ansible-setup
+    dest: /usr/local/sbin/zabbix-ansible-setup
+    mode: 0700
+    owner: root
+    group: root
+
+- name: Write what it sets up
+  template:
+    src: zabbix-ansible-setup.json.j2
+    dest: "{{ zabbix_ansible_dir }}/setup.json"
+    mode: 0600
+    owner: root
+    group: root
+
+- name: Set Zabbix up
+  command: "/usr/local/sbin/zabbix-ansible-setup {{ zabbix_ansible_dir }}/setup.json"
+  register: zabbix_setup
+  changed_when: "'Changed:' in zabbix_setup.stdout"

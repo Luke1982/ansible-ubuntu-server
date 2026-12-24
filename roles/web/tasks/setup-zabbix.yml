@@ -1,0 +1,37 @@
+---
+# What the zabbix role's template "Ansible web" asks the agent for: the PHP pools, and the certificates the sites
+# are served with. Both are read by root only, so the agent starts these two scripts through sudo, and nothing
+# else.
+
+- name: Install the scripts that tell Zabbix about the PHP pools and the certificates
+  copy:
+    src: "zabbix/{{ item }}"
+    dest: "/usr/local/sbin/{{ item }}"
+    mode: 0755
+    owner: root
+    group: root
+  loop:
+    - zabbix-php-pools
+    - zabbix-certificates
+
+# Without arguments: "" in sudoers allows none.
+- name: Let the Zabbix agent start them as root
+  copy:
+    dest: /etc/sudoers.d/zabbix-web
+    content: "zabbix ALL=(root) NOPASSWD: /usr/local/sbin/zabbix-php-pools \"\", /usr/local/sbin/zabbix-certificates \"\"\n"
+    mode: 0440
+    owner: root
+    group: root
+    validate: visudo -cf %s
+
+- name: Tell the Zabbix agent how to look at the sites
+  copy:
+    dest: /etc/zabbix/zabbix_agent2.d/ansible-web.conf
+    mode: 0644
+    owner: root
+    group: root
+    content: |
+      # Written by Ansible (roles/web/tasks/setup-zabbix.yml), for the zabbix role's template "Ansible web".
+      UserParameter=ansible.php.pools,sudo -n /usr/local/sbin/zabbix-php-pools
+      UserParameter=ansible.certificates,sudo -n /usr/local/sbin/zabbix-certificates
+  notify: restart zabbix agent

@@ -1,0 +1,23 @@
+{#- What /usr/local/sbin/zabbix-ansible-setup sets up: see the script. The templates that ask the agent are only
+    linked when this server has one (zabbix_server), and those of a role only when that role told it what to watch.
+    {$MYSQL.BUFF_UTIL.MIN.WARN} 0: an InnoDB buffer pool that is mostly free is no problem; the db role sizes it for
+    the machine, not for what the databases fill now. -#}
+{%- set agent = zabbix_agent_roles.results | selectattr('stat.exists') | map(attribute='item') | list -%}
+{%- set mariadb = 'plugins.d/mysql-ansible.conf' in agent -%}
+{{ {
+  "url": "https://127.0.0.1/api_jsonrpc.php",
+  "host": zabbix_host,
+  "token_file": zabbix_ansible_dir + "/api-token",
+  "admin_password_file": zabbix_admin_password_file,
+  "templates_dir": zabbix_ansible_dir + "/templates",
+  "hostname": zabbix_hostname,
+  "link": (["Linux by Zabbix agent", "Systemd by Zabbix agent 2", "Ansible server"] if zabbix_server else [])
+          + (["Ansible web"] if "ansible-web.conf" in agent else [])
+          + (["Ansible mail"] if "ansible-mail.conf" in agent else [])
+          + (["MySQL by Zabbix agent 2"] if mariadb else []),
+  "macros": {"{$MYSQL.DSN}": "ansible", "{$MYSQL.BUFF_UTIL.MIN.WARN}": "0"} if mariadb else {},
+  "report_action": "Report problems to Zabbix administrators",
+  "report_severity": zabbix_report_severity,
+  "report_stopped_services": "Systemd by Zabbix agent 2",
+  "push": zabbix_mobile_app_eula | length > 0
+} | to_nice_json }}

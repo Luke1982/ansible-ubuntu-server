@@ -1,0 +1,27 @@
+#!/usr/bin/python3
+"""OpenLiteSpeed's PHP pools, for Zabbix: per pool, its connections in use and the requests waiting for one.
+
+Every OpenLiteSpeed worker writes its own report every few seconds, with a line per pool; the figures here are
+those of all workers together. A pool of a site's own carries a number after its name, which is left off. Runs
+as root, through sudo: the reports are readable by OpenLiteSpeed's user only.
+"""
+import glob
+import json
+import re
+
+LINE = re.compile(r"EXTAPP \[LSAPI\] \[[^\]]*\] \[(?P<name>[^\]]+)\]: (?P<figures>.*)")
+
+pools = {}
+for path in glob.glob("/tmp/lshttpd/.rtreport*"):
+    with open(path) as report:
+        for line in report:
+            found = LINE.fullmatch(line.strip())
+            if not found:
+                continue
+            name = re.sub(r"\.\d+$", "", found["name"])
+            figures = dict(figure.split(": ") for figure in found["figures"].split(", "))
+            pool = pools.setdefault(name, {"pool": name, "in_use": 0, "waiting": 0})
+            pool["in_use"] += int(figures["INUSE_CONN"])
+            pool["waiting"] += int(figures["WAITQUE_DEPTH"])
+
+print(json.dumps(sorted(pools.values(), key=lambda pool: pool["pool"])))

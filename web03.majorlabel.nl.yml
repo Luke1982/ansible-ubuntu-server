@@ -19,12 +19,6 @@
   roles:
     - db
 
-- name: Deploy the Zabbix server on web03.majorlabel.nl
-  become: yes
-  hosts: web03.majorlabel.nl
-  roles:
-    - zabbix
-
 - name: Deploy mailserver on web03.majorlabel.nl
   become: yes
   hosts: web03.majorlabel.nl
@@ -41,3 +35,10 @@
   vars_files:
     # defaultdomain, which office.<domain> is made of.
     - roles/mail/vars/private/mailvars.yml
+
+# Last: it links the templates of the roles above that run here.
+- name: Deploy the Zabbix server on web03.majorlabel.nl
+  become: yes
+  hosts: web03.majorlabel.nl
+  roles:
+    - zabbix

@@ -1,0 +1,99 @@
+zabbix_export:
+  version: '8.0'
+  template_groups:
+    - uuid: 5a8c2d0e7b6f4c1e9d3a2b4c6e8f0a1b
+      name: Templates/Ansible
+  templates:
+    - uuid: 5e2986a7bcb3491c85615d03cbe30a5b
+      template: 'Ansible web'
+      name: 'Ansible web'
+      description: |
+        The sites the web role serves: OpenLiteSpeed's PHP pools, and the certificates they are served with. The
+        zabbix role imports it and links it to its own host when that runs the web role. The agent's side is in
+        roles/web/tasks/setup-zabbix.yml.
+      groups:
+        - name: Templates/Ansible
+      items:
+        - uuid: b3f68496ae894461a870212bd4eb5ad1
+          name: 'PHP pools'
+          key: ansible.php.pools
+          history: '0'
+          value_type: TEXT
+          description: 'Per PHP pool of OpenLiteSpeed: its connections in use and the requests waiting for one, over all workers (zabbix-php-pools).'
+      discovery_rules:
+        - uuid: a3745186d73c43c7a7b3cb2cfba34da8
+          name: 'PHP pools'
+          type: DEPENDENT
+          key: ansible.php.pools.discovery
+          description: 'A pool shows up once OpenLiteSpeed has used it since it started.'
+          item_prototypes:
+            - uuid: 6881e0b8f3e24e179f34f2951f8df4d5
+              name: 'PHP pool {#POOL}: connections in use'
+              type: DEPENDENT
+              key: 'ansible.php.in_use[{#POOL}]'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.pool == ''{#POOL}'')].in_use.first()'
+                  error_handler: CUSTOM_VALUE
+                  error_handler_params: '0'
+              master_item:
+                key: ansible.php.pools
+            - uuid: 705c64b7ea84493db37266457d8a3219
+              name: 'PHP pool {#POOL}: requests waiting'
+              type: DEPENDENT
+              key: 'ansible.php.waiting[{#POOL}]'
+              description: 'Requests OpenLiteSpeed has, but no PHP process for: every one of them is busy.'
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - '$[?(@.pool == ''{#POOL}'')].waiting.first()'
+                  error_handler: CUSTOM_VALUE
+                  error_handler_params: '0'
+              master_item:
+                key: ansible.php.pools
+              trigger_prototypes:
+                - uuid: cb3af1b6bfe54296a498da39dbc6988b
+                  expression: 'min(/Ansible web/ansible.php.waiting[{#POOL}],5m)>0'
+                  name: 'PHP pool {#POOL} is full: requests wait for PHP'
+                  priority: HIGH
+                  description: 'For five minutes, every PHP process of the pool has been busy. Processes that hang on to a connection doing nothing look like this too (pcKeepAliveTimeout).'
+          master_item:
+            key: ansible.php.pools
+          lld_macro_paths:
+            - lld_macro: '{#POOL}'
+              path: $.pool
+        - uuid: 092985fba2564f9cbeb0d5aee0353f6f
+          name: Certificates
+          key: ansible.certificates
+          delay: 1h
+          description: 'Let''s Encrypt''s certificates on this server, with the name each is served for (zabbix-certificates).'
+          item_prototypes:
+            - uuid: 7d5defcc2f6b44539e7e0dafec4aa7ab
+              name: 'Certificate {#CERTIFICATE}'
+              key: 'web.certificate.get[{#DOMAIN},443,127.0.0.1]'
+              delay: 6h
+              history: '0'
+              value_type: TEXT
+              description: 'The certificate OpenLiteSpeed serves for {#DOMAIN}: the one the sites really have, not the file.'
+            - uuid: afd8edc960a44c77b839cc44767410e5
+              name: 'Certificate {#CERTIFICATE}: runs out'
+              type: DEPENDENT
+              key: 'ansible.certificate.expires[{#DOMAIN}]'
+              units: unixtime
+              preprocessing:
+                - type: JSONPATH
+                  parameters:
+                    - $.x509.not_after.timestamp
+              master_item:
+                key: 'web.certificate.get[{#DOMAIN},443,127.0.0.1]'
+              trigger_prototypes:
+                - uuid: 450235dfef72470e81b3e419a802ddd8
+                  expression: '(last(/Ansible web/ansible.certificate.expires[{#DOMAIN}]) - now()) / 86400 < {$CERT.EXPIRY.WARN}'
+                  name: 'The certificate {#CERTIFICATE} runs out within {$CERT.EXPIRY.WARN} days: renewing it fails'
+                  priority: AVERAGE
+                  description: 'certbot renews a certificate 30 days before it runs out. "certbot renew --cert-name {#CERTIFICATE} --dry-run" shows why it can''t; a domain that moved to another server is deleted with "certbot delete --cert-name {#CERTIFICATE}".'
+      macros:
+        - macro: '{$CERT.EXPIRY.WARN}'
+          value: '14'
+          description: 'Days before a certificate runs out to warn: certbot has tried for over two weeks by then.'

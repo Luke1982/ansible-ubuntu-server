@@ -245,3 +245,6 @@
 - include_tasks: configure-webmail.yml
 - include_tasks: configure-autodiscover.yml
 - include_tasks: configure-mail-certificate.yml
+# Only on a server a Zabbix server watches (the basic role's zabbix_server).
+- include_tasks: setup-zabbix.yml
+  when: zabbix_server | default('') | length > 0

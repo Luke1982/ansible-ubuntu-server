@@ -1,13 +1,28 @@
 ---
 # Zabbix agent 2, which the Zabbix server in zabbix_server asks for this server's figures (passive checks, on
 # port 10050, which the firewall opens to that server alone) and which sends it the ones it is told to collect
-# itself (active checks, out to port 10051). The host is made in the Zabbix frontend, under zabbix_hostname.
+# itself (active checks, out to port 10051). The zabbix role links its templates to the host it watches itself;
+# another server is added in the web interface under zabbix_hostname.
 
+- include_tasks: zabbix-repository.yml
+
+# On the server that runs the Zabbix server too, the zabbix role moves the agent to a new version, together with
+# the server: apt would take the server along with the agent, before the zabbix role kept a copy of its database.
+- name: Look up whether the Zabbix server runs here
+  command: dpkg-query --show zabbix-server-mysql
+  register: zabbix_server_here
+  changed_when: false
+  failed_when: false
+
+# Kept at the newest release of zabbix_version. The package's own config replaces the one installed before, so an
+# older version's settings never linger: the lines below are written again right after.
 - name: Install the Zabbix agent
   apt:
     pkg:
       - zabbix-agent2
-    state: present
+    state: "{{ 'present' if zabbix_server_here.rc == 0 else 'latest' }}"
+    dpkg_options: force-confnew
+  notify: restart zabbix agent
 
 # Three lines of the package's own config, changed where they are; the rest is left the way the package wrote it,
 # so its plugin settings keep working.
@@ -23,6 +38,24 @@
     - { key: Hostname, value: "{{ zabbix_hostname }}" }
   loop_control:
     label: "{{ item.key }}"
+  notify: restart zabbix agent
+
+# The logs it watches (sshd's for the NAS's logins here, Postfix's in the mail role) belong to the group adm.
+- name: Let the Zabbix agent read the logs
+  user:
+    name: zabbix
+    groups: adm
+    append: yes
+  notify: restart zabbix agent
+
+# What the template "Ansible server" in the zabbix role asks for, beyond what the agent knows by itself.
+- name: Tell the Zabbix agent how to look at this server
+  template:
+    src: zabbix-agent-basic.conf.j2
+    dest: /etc/zabbix/zabbix_agent2.d/ansible-basic.conf
+    mode: 0644
+    owner: root
+    group: root
   notify: restart zabbix agent
 
 - name: Start the Zabbix agent, now and at boot

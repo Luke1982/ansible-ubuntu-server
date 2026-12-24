@@ -146,7 +146,7 @@ Each server has its own playbook (e.g. `web01.whservice.nl.yml`) in the project 
 | `db` | MariaDB, phpMyAdmin on a site of its own at `pma.<hostname>`, and a gzipped dump of every database every night (below) |
 | `mail` | Postfix, Dovecot with full-text IMAP search (fts-xapian) and login tracking, OpenDKIM, SpamAssassin that also learns from the mail people file by hand, SOGo (webmail, calendars, address books and ActiveSync), one folder per kind of mail whatever the mail program calls it, a limit per mailbox with a warning before it is reached, 30 days in Trash and 14 more to undo a deletion, per-user, per-domain and per-website sending limits (postfwd), a warning mail when the queue gets long or someone runs into a sending limit, no delivery reports (DSN) offered on port 25, so nobody can have this server send one in its own name, fail2ban jails for SMTP, IMAP and webmail brute force, and `mailctl` (below) |
 | `office` | Collabora Online (coolwsd) behind OpenLiteSpeed at `office.<domain>`, LiteSpeed's PHP 8.5 for Nextcloud, and `officectl` (below), which sets up a Nextcloud of its own per customer at `NAME.office.<domain>`. It needs the `web` and `db` roles |
-| `zabbix` | A Zabbix server (7.0 LTS, from Ubuntu's packages) with its database in MariaDB and its web interface at `zabbix.<hostname>`, served by OpenLiteSpeed (below). It needs the `web` and `db` roles |
+| `zabbix` | A Zabbix server (8.0 LTS, from Zabbix's own repository) with its database in MariaDB and its web interface at `zabbix.<hostname>`, served by OpenLiteSpeed, and what it watches on its own server (below). It needs the `web` and `db` roles, and runs last |
 
 ## Tuning for the machine
 
@@ -319,17 +319,44 @@ The `zabbix` role installs a Zabbix server, and the `basic` role installs Zabbix
       zabbix_server: 203.0.113.20     # on a server another one watches
 ```
 
-The agent answers on port 10050, which the firewall opens to that address alone. The server watches itself: on the first run, the host Zabbix comes with ("Zabbix server") gets this server's name, the name its agent reports under, so the template "Linux by Zabbix agent" works without anything set up by hand. Another server is added in the web interface under its own hostname, with the same template. When its agent sends figures by itself (active checks, port 10051), put its address in `zabbix_monitored_servers` in the Zabbix server's inventory file, so the firewall lets it in.
+Both come from Zabbix's own repository for `zabbix_version` (8.0; Ubuntu's own packages stay at 7.0), and every run brings them to its newest release. The agent answers on port 10050, which the firewall opens to that address alone. The server watches itself: on the first run, the host Zabbix comes with ("Zabbix server") gets this server's name, the name its agent reports under. Another server is added in the web interface under its own hostname, with the same template. When its agent sends figures by itself (active checks, port 10051), put its address in `zabbix_monitored_servers` in the Zabbix server's inventory file, so the firewall lets it in.
 
 The web interface is at `https://zabbix.<hostname>`, set up like phpMyAdmin: a site of its own in OpenLiteSpeed, with its own Let's Encrypt certificate as soon as its name points to the server, and a pool of LiteSpeed's PHP 8.3. Its name needs an A record (and an AAAA record). Its settings file is written by the role, so Zabbix's setup wizard never shows.
 
 **The first login** is `Admin`. Zabbix comes with the password `zabbix`, which everyone knows, so the first run replaces it with one of its own and writes it to `/root/zabbix-admin-password`, readable by root. Log in with it, change it, and make a user of your own.
 
-The database password is made on the server on the first run and kept in `/etc/zabbix/db-password`, readable by root; the server reads it from `/etc/zabbix/zabbix_server.conf.d/ansible.conf` and the web interface from `/etc/zabbix/zabbix.conf.php`. Nothing outside the server knows it.
+The database password is made on the server on the first run and kept in `/etc/zabbix/db-password`, readable by root; the server reads it from `/etc/zabbix/zabbix_server.d/ansible.conf` and the web interface from `/etc/zabbix/web/zabbix.conf.php`. Nothing outside the server knows it. The role forbids apt to install Apache (`/etc/apt/preferences.d/no-apache`), which would try to take ports 80 and 443 from OpenLiteSpeed.
 
-Zabbix's web package asks for PHP, and Ubuntu's PHP would bring Apache along, which would try to take ports 80 and 443 from OpenLiteSpeed. So the role forbids apt to install Apache (`/etc/apt/preferences.d/no-apache`) and installs PHP's CGI binary, which starts nothing, to be the PHP that package gets.
+**A new Zabbix version** (`zabbix_version`): the role keeps a copy of the database in `/var/backups/zabbix-<old version>.sql.gz` first, because the new server changes the database to its own version when it starts, and an older one can't read it after that. On the Zabbix server's own host the basic role leaves the agent alone and the zabbix role moves it along with the server; apt would otherwise take the server with the agent before the copy.
 
-To keep an eye on the PHP of the sites, add an item `proc.num[lsphp]` to the server's host: the number of PHP processes, which the agent counts without any setup.
+### What it watches
+
+The role links these templates to its own host, through Zabbix's API with a token of its own (`/etc/zabbix/ansible/api-token`, made the first time with Admin's password from `/root/zabbix-admin-password`). Its own three are in [`roles/zabbix/files/zabbix-templates/`](roles/zabbix/files/zabbix-templates/); each role that runs on the server tells the agent what they ask for (its `tasks/setup-zabbix.yml`), and a template is only linked when its role does.
+
+| Template | Problems it reports |
+| --- | --- |
+| Linux by Zabbix agent (Zabbix's) | CPU, memory, swap, a disk filling up, the server restarted, the agent gone |
+| Systemd by Zabbix agent 2 (Zabbix's) | a running service that stopped: Postfix, Dovecot, MariaDB, OpenLiteSpeed, coolwsd, fail2ban, ... |
+| MySQL by Zabbix agent 2 (Zabbix's; db role) | MariaDB down, connections refused, slow queries. It logs in as `zbx_monitor`, who sees figures and no data |
+| Ansible server (basic role) | a failed systemd unit, also a timer's job (the database backup, certbot); updates waiting a week for a reboot; the NAS not logging in for 36 hours |
+| Ansible web (web role) | a PHP pool with requests waiting for PHP for five minutes (every process busy, or hanging on to an idle connection); a certificate OpenLiteSpeed serves running out within 14 days, so renewing it fails |
+| Ansible mail (mail role) | more mail in Postfix's queue for 15 minutes than `mail_queue_warn_at` (the number `mailctl queue check` warns from); someone running into a sending limit; the server on a spam blocklist (`mail_zabbix_blocklists`) |
+
+The action "Report problems to Zabbix administrators" is turned on, for problems from severity Average up (`zabbix_report_severity`) and every service that stopped. Who hears about them is set per user in the web interface: under *User settings > Profile > Media*, an email address, or a phone (below).
+
+### The app on phones
+
+Zabbix's own app ("Zabbix", for Android and iOS, free) shows the problems and gets them as push notifications, up to 500 a day. It needs Zabbix's bridge adapter on the server, which passes them on through Zabbix's cloud service (`*.mobilebridge.zabbix.com`; it connects out only). The adapter and the app are Zabbix's own software under Zabbix's licence, not open source like Zabbix itself, so the playbook only installs it once the licence is accepted, by its version:
+
+```bash
+apt install zabbix-bridge-adapter && zabbix_bridge_adapter license show    # read it
+```
+
+```yaml
+      zabbix_mobile_app_eula: "2026-09-29"    # the "EULA version" at its top
+```
+
+Then run the playbook, and add the phone under *User settings > Devices* in the web interface: the app scans the QR code it shows.
 
 ## The firewall
 

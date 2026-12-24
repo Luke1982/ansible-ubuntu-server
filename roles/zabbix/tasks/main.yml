@@ -39,9 +39,15 @@
     fail_msg: "{{ ols_root }}/conf/httpd_config.conf has no httpdWorkers line. Run the web role first: it writes it."
     quiet: yes
 
-# OpenLiteSpeed serves ports 80 and 443 here. Zabbix's web package asks for PHP, and Ubuntu's PHP would bring
-# Apache along as its first choice, which would then try to take those ports. So apt may never install it, and
-# PHP's CGI binary, which starts nothing, is put in first to be the PHP that package asks for.
+# Zabbix's own repository, for zabbix_version: the basic role's, which the agent comes from as well. Public, so
+# zabbix_version is known here too.
+- include_role:
+    name: basic
+    tasks_from: zabbix-repository.yml
+    public: yes
+
+# OpenLiteSpeed serves ports 80 and 443 here, and Apache would try to take them: nothing apt installs for Zabbix
+# may bring it along.
 - name: Never let apt install Apache
   copy:
     dest: /etc/apt/preferences.d/no-apache
@@ -54,20 +60,46 @@
       Pin: release *
       Pin-Priority: -1
 
-- name: Install PHP's CGI binary, for the PHP the web package asks for
-  apt:
-    pkg:
-      - php-cgi
-    install_recommends: no
-    state: present
+- name: Look up the Zabbix server's version
+  command: dpkg-query --showformat '${Version}' --show zabbix-server-mysql
+  register: zabbix_installed
+  changed_when: false
+  failed_when: false
 
+# The new server changes the database to its own version when it starts, and an older one can't read it after
+# that: the database as it was is kept in /var/backups first. Within a version nothing changes that way.
+- name: Keep a copy of the database before Zabbix moves to {{ zabbix_version }}
+  shell: >-
+    set -o pipefail &&
+    umask 077 &&
+    mariadb-dump --single-transaction {{ zabbix_db_name }}
+    | gzip > /var/backups/zabbix-{{ zabbix_installed_version }}.sql.gz
+  args:
+    executable: /bin/bash
+  vars:
+    zabbix_installed_version: "{{ zabbix_installed.stdout | regex_replace('^\\d+:', '') }}"
+  when:
+    - zabbix_installed.rc == 0
+    - not zabbix_installed_version.startswith(zabbix_version + '.')
+
+# Kept at the newest release of zabbix_version, with the agent when this server has one: the basic role leaves
+# moving it to a new version to this task. The packages' own configs replace the ones installed before, so an
+# older version's settings never linger: the settings below, and the agent's, are written again right after.
 - name: Install the Zabbix server and its web interface
   apt:
-    pkg:
-      - zabbix-server-mysql
-      - zabbix-frontend-php
+    pkg: "{{ ['zabbix-server-mysql', 'zabbix-sql-scripts', 'zabbix-frontend-php']
+             + (['zabbix-agent2'] if zabbix_server | length > 0 else []) }}"
     install_recommends: no
-    state: present
+    state: latest
+    dpkg_options: force-confnew
+  register: zabbix_packages
+  notify: restart zabbix server
+
+- name: Write the agent's settings again
+  include_role:
+    name: basic
+    tasks_from: setup-zabbix.yml
+  when: zabbix_server | length > 0 and zabbix_packages.changed
 
 # --- The database -----------------------------------------------------------------------------------------------
 
@@ -111,17 +143,13 @@
   register: zabbix_tables
   changed_when: false
 
-# Only into an empty database: the package's schema, its images and its first data, in that order.
+# Only into an empty database: its tables and the data Zabbix starts with, from the package's one file.
 - name: Fill Zabbix's database
   mysql_db:
     name: "{{ zabbix_db_name }}"
     state: import
-    target: "/usr/share/zabbix-server-mysql/{{ item }}.sql.gz"
+    target: /usr/share/zabbix/sql-scripts/mysql/server.sql.gz
     login_unix_socket: /run/mysqld/mysqld.sock
-  loop:
-    - schema
-    - images
-    - data
   when: zabbix_tables.stdout | int == 0
 
 - name: Copy over the script that sets up Admin's password and this server's host
@@ -141,9 +169,23 @@
 
 # --- The server -------------------------------------------------------------------------------------------------
 
+# Two lines of the package's own config, changed where they are. The password is in a file of its own, below.
+- name: Tell the server which database is its own
+  lineinfile:
+    path: /etc/zabbix/zabbix_server.conf
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}={{ item.value }}"
+    insertafter: "^# {{ item.key }}="
+  loop:
+    - { key: DBName, value: "{{ zabbix_db_name }}" }
+    - { key: DBUser, value: "{{ zabbix_db_user }}" }
+  loop_control:
+    label: "{{ item.key }}"
+  notify: restart zabbix server
+
 - name: Create the directory the server reads its extra settings from
   file:
-    path: /etc/zabbix/zabbix_server.conf.d
+    path: "{{ zabbix_server_settings_dir }}"
     state: directory
     mode: 0755
     owner: root
@@ -152,11 +194,20 @@
 - name: Tell the server how to reach its database
   template:
     src: zabbix-server-ansible.conf.j2
-    dest: /etc/zabbix/zabbix_server.conf.d/ansible.conf
+    dest: "{{ zabbix_server_settings_dir }}/ansible.conf"
     mode: 0640
     owner: root
     group: zabbix
   notify: restart zabbix server
+
+# Where Ubuntu's 7.0 packages read the settings: they hold the database password, and nothing reads them now.
+- name: Remove the settings of Ubuntu's Zabbix packages
+  file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/zabbix/zabbix_server.conf.d
+    - /etc/zabbix/zabbix.conf.php
 
 - name: Start the Zabbix server, now and at boot
   service:
@@ -191,8 +242,7 @@
 
 # --- The web interface ------------------------------------------------------------------------------------------
 
-# Ubuntu's package reads it from /etc/zabbix, not from the conf directory next to the code where Zabbix's own
-# packages have it: without it there, the web interface shows its setup wizard.
+# The package's conf directory points here: without it, the web interface shows its setup wizard.
 - name: Tell the web interface how to reach the database and the server
   template:
     src: zabbix.conf.php.j2
@@ -286,6 +336,16 @@
 # Now the settings can point at the certificate, and the site is served with it.
 - include_tasks: site.yml
   when: zabbix_certbot.changed | default(false)
+
+# The app on phones, when Zabbix's licence for it is accepted.
+- include_tasks: mobile-app.yml
+  when: zabbix_mobile_app_eula | length > 0
+
+# With the server's settings as they are now, for the API.
+- name: Have the Zabbix server read its settings now
+  meta: flush_handlers
+
+- include_tasks: monitoring.yml
 
 - name: Say where to log in
   debug:

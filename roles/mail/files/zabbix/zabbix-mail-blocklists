@@ -1,0 +1,27 @@
+#!/usr/bin/python3
+"""Which of the blocklists named as arguments list this server for sending spam, for Zabbix: their names, separated
+by spaces, and nothing when none does.
+
+The address looked up is the one this server sends from to the internet (IPv4: the lists here know no other). An
+answer outside 127.0.0.0/24 is a list's way of saying it won't answer, such as Spamhaus's to public resolvers,
+and counts as not listed.
+"""
+import ipaddress
+import socket
+import sys
+
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+    probe.connect(("192.0.2.1", 25))  # sends nothing: only picks the route, and with it the address
+    address = probe.getsockname()[0]
+
+reversed_address = ".".join(reversed(address.split(".")))
+listed = []
+for blocklist in sys.argv[1:]:
+    try:
+        answer = socket.gethostbyname(f"{reversed_address}.{blocklist}")
+    except OSError:  # not listed: the name doesn't exist
+        continue
+    if ipaddress.ip_address(answer) in ipaddress.ip_network("127.0.0.0/24"):
+        listed.append(blocklist)
+
+print(" ".join(listed))

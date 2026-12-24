@@ -1,0 +1,17 @@
+#!/usr/bin/python3
+"""Postfix's queue, for Zabbix: how many messages wait, and how many of those were put off after a failed attempt.
+
+The number to warn from (the first argument) is passed on as it is, so the template "Ansible mail" warns from the
+same number as "mailctl queue check".
+"""
+import json
+import subprocess
+import sys
+
+queue = {"total": 0, "deferred": 0, "warn_at": int(sys.argv[1])}
+listing = subprocess.run(["postqueue", "-j"], capture_output=True, text=True, check=True).stdout
+for line in listing.splitlines():
+    queue["total"] += 1
+    queue["deferred"] += json.loads(line)["queue_name"] == "deferred"
+
+print(json.dumps(queue))

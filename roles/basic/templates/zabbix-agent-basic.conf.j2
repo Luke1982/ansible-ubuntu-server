@@ -1,0 +1,10 @@
+# {{ ansible_managed }}
+# Read by Zabbix agent 2, for the zabbix role's template "Ansible server" (roles/zabbix/files/zabbix-templates/).
+
+# The units systemd counts as failed, by name, separated by spaces: a service that stopped by itself, or a job a
+# timer starts (the database backup, certbot) that went wrong. Nothing when all is well.
+UserParameter=ansible.systemd.failed,systemctl list-units --state=failed --plain --no-legend | cut -d' ' -f1 | paste -sd' ' -
+
+# The user the NAS logs in as every night to copy the files, whose logins the template watches: none when no NAS
+# does (nas_backup_key is empty).
+UserParameter=ansible.nasbackup.discovery,echo '{{ ([{"{#USER}": nas_backup_user}] if nas_backup_key else []) | to_json }}'

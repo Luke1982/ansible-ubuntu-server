@@ -58,6 +58,10 @@ db_backup_keep_days: 14
 # tonight's, and not last night's half-written. Both hours are kept apart on purpose; the NAS's
 # own schedule is set on the NAS.
 db_backup_time: "02:00:00"
+# The user the Zabbix agent reads MariaDB's figures as, when a Zabbix server watches this server, and where its
+# password is kept, readable by root only.
+db_zabbix_user: zbx_monitor
+db_zabbix_password_file: /etc/zabbix/mariadb-password
 
 # Email address for the Let's Encrypt account, used when certbot has no account
 # yet. Without it, the account has no address.

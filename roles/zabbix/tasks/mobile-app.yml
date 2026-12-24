@@ -1,0 +1,54 @@
+---
+# Zabbix's bridge adapter, which passes problems on to the Zabbix app on phones, through Zabbix's cloud service,
+# and lets the app ask the API. It only connects out (HTTPS to *.mobilebridge.zabbix.com); the Zabbix server
+# reaches it on localhost. It is Zabbix's own software under Zabbix's licence, which zabbix_mobile_app_eula
+# accepts: see defaults/main.yml.
+
+- name: Install Zabbix's bridge adapter
+  apt:
+    pkg:
+      - zabbix-bridge-adapter
+    state: latest
+    dpkg_options: force-confnew
+  notify: restart zabbix bridge adapter
+
+# The ID the cloud service knows this Zabbix server by, which Zabbix made when it set up its database.
+- name: Read the Zabbix server's ID
+  command: mariadb -N -e "SELECT value_str FROM settings WHERE name = 'serverid'" {{ zabbix_db_name }}
+  register: zabbix_server_id
+  changed_when: false
+  failed_when: zabbix_server_id.rc != 0 or zabbix_server_id.stdout | length == 0
+
+- name: Tell the bridge adapter where Zabbix is
+  copy:
+    dest: /etc/zabbix/zabbix_bridge_adapter.d/60-ansible.conf
+    mode: 0644
+    owner: root
+    group: root
+    content: |
+      # Written by Ansible (roles/zabbix/tasks/mobile-app.yml).
+      ZabbixAPIURL=https://{{ zabbix_host }}/api_jsonrpc.php
+      ZabbixAPITLSConnect=verify_full
+      ZabbixAPITLSCAFile=/etc/ssl/certs/ca-certificates.crt
+      ServerId={{ zabbix_server_id.stdout }}
+      ListenIP=127.0.0.1
+  notify: restart zabbix bridge adapter
+
+- name: Look up whether the licence is accepted
+  command: runuser -u zabbix-bridge-adapter -- zabbix_bridge_adapter license status
+  register: zabbix_licence
+  changed_when: false
+  failed_when: false
+
+- name: Accept the licence, version {{ zabbix_mobile_app_eula }}
+  command: >-
+    runuser -u zabbix-bridge-adapter --
+    zabbix_bridge_adapter license accept --non-interactive --version {{ zabbix_mobile_app_eula }}
+  when: zabbix_licence.rc != 0
+  notify: restart zabbix bridge adapter
+
+- name: Start the bridge adapter, now and at boot
+  service:
+    name: zabbix-bridge-adapter
+    enabled: yes
+    state: started

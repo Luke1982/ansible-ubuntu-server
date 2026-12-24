@@ -1,0 +1,30 @@
+---
+# Zabbix's own apt repository, for zabbix_version: Ubuntu's packages stay at 7.0. Used by setup-zabbix.yml for the
+# agent and by the zabbix role for the server, which both come from it.
+
+# Its release package holds the repository's key and its sources files.
+- name: Add Zabbix's repository for Zabbix {{ zabbix_version }}
+  apt:
+    deb: "https://repo.zabbix.com/zabbix/{{ zabbix_version }}/release/ubuntu/pool/main/z/zabbix-release/{{ package }}"
+  vars:
+    package: "zabbix-release_latest_{{ zabbix_version }}+ubuntu{{ ansible_distribution_version }}_all.deb"
+  register: zabbix_repository
+
+# Zabbix's packages win over Ubuntu's of the same name, whichever version number is higher.
+- name: Take Zabbix's packages from Zabbix's repository
+  copy:
+    dest: /etc/apt/preferences.d/zabbix
+    mode: 0644
+    owner: root
+    group: root
+    content: |
+      # Written by Ansible (roles/basic/tasks/zabbix-repository.yml)
+      Package: zabbix-*
+      Pin: origin repo.zabbix.com
+      Pin-Priority: 1001
+  register: zabbix_pin
+
+- name: Read Zabbix's repository
+  apt:
+    update_cache: yes
+  when: zabbix_repository.changed or zabbix_pin.changed

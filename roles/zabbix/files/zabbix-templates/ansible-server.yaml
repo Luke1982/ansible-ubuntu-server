@@ -1,0 +1,69 @@
+zabbix_export:
+  version: '8.0'
+  template_groups:
+    - uuid: 5a8c2d0e7b6f4c1e9d3a2b4c6e8f0a1b
+      name: Templates/Ansible
+  templates:
+    - uuid: 2a95a385b4544bbbaf09569a730eabce
+      template: 'Ansible server'
+      name: 'Ansible server'
+      description: |
+        Every server the basic role sets up, beyond what "Linux by Zabbix agent" and "Systemd by Zabbix agent 2"
+        watch. The zabbix role imports it and links it to its own host. The agent's side is in
+        roles/basic/templates/zabbix-agent-basic.conf.j2.
+      groups:
+        - name: Templates/Ansible
+      items:
+        - uuid: 54a8e616afc64cdca1762f2ea92a3d3c
+          name: 'Failed systemd units'
+          key: ansible.systemd.failed
+          delay: 5m
+          value_type: CHAR
+          description: 'The units systemd counts as failed: a service that stopped by itself, or a job a timer starts (the database backup, certbot) that went wrong.'
+          triggers:
+            - uuid: 62114b02345946f7a7c1a3e98b29d35f
+              expression: 'length(last(/Ansible server/ansible.systemd.failed))>0'
+              name: 'Something failed in systemd'
+              event_name: 'Failed in systemd: {ITEM.LASTVALUE}'
+              priority: AVERAGE
+              description: 'See "systemctl status" and "journalctl -u" for each of them. A job a timer starts stays failed until it runs again and succeeds, or "systemctl reset-failed" clears it.'
+        - uuid: e0bf9345225741e1b66f0e94e398b6ee
+          name: 'Updates wait for a reboot'
+          key: 'vfs.file.exists[/run/reboot-required]'
+          delay: 1h
+          description: 'Ubuntu puts /run/reboot-required there when an installed update (the kernel, most often) needs a reboot to take effect.'
+        - uuid: 6276b3e412f34684a2912c4a47933a09
+          name: 'Updates wait for a reboot: since'
+          key: 'vfs.file.time[/run/reboot-required,modify]'
+          delay: 1h
+          units: unixtime
+          description: 'When /run/reboot-required was put there. Unsupported while it isn''t there.'
+      discovery_rules:
+        - uuid: 757dee37040e40e0bc7c60e96f7a32c1
+          name: 'The NAS that copies the files'
+          key: ansible.nasbackup.discovery
+          delay: 1h
+          description: 'The user the NAS logs in as every night (setup-nasbackup.yml in the basic role), or none.'
+          item_prototypes:
+            - uuid: 06f354dddfb648f7a9238263554a5fee
+              name: 'Logins of the NAS as {#USER}'
+              type: ZABBIX_ACTIVE
+              key: 'logrt["/var/log/^auth\.log$","Accepted publickey for {#USER} ",,,skip]'
+              value_type: LOG
+              description: 'The NAS logging in, in sshd''s log, for every copy it makes.'
+              trigger_prototypes:
+                - uuid: 547f836bc8984147afca5fa4bea40e06
+                  expression: 'nodata(/Ansible server/logrt["/var/log/^auth\.log$","Accepted publickey for {#USER} ",,,skip],{$NAS.BACKUP.MAXAGE})=1'
+                  name: 'The NAS has not copied the files for {$NAS.BACKUP.MAXAGE}'
+                  priority: AVERAGE
+                  description: 'It logs in as {#USER} every night. Look in Active Backup for Business on the NAS.'
+      macros:
+        - macro: '{$NAS.BACKUP.MAXAGE}'
+          value: 36h
+          description: 'How long without a login of the NAS before it counts as not backing up: one night missed.'
+  triggers:
+    - uuid: 803c813e5cff4cb787158f92f3b4f998
+      expression: 'last(/Ansible server/vfs.file.exists[/run/reboot-required])=1 and now() - last(/Ansible server/vfs.file.time[/run/reboot-required,modify]) > 7d'
+      name: 'Updates have waited a week for a reboot'
+      priority: WARNING
+      description: 'cat /run/reboot-required.pkgs says which. While the file isn''t there, its time is unknown and this is false.'

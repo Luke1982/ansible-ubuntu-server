@@ -28,3 +28,9 @@
   # 1 is "there were none running", which is not a failure. Anything above that is.
   failed_when: lsphp_stopped.rc > 1
   changed_when: lsphp_stopped.rc == 0
+
+# It reads what it is asked for (UserParameter) when it starts.
+- name: restart zabbix agent
+  service:
+    name: zabbix-agent2
+    state: restarted

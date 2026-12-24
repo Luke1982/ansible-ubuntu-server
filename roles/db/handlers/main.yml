@@ -15,3 +15,9 @@
 # keep its output open: without the redirect, the task would never end.
 - name: restart openlitespeed
   shell: "{{ ols_root }}/bin/lswsctrl restart </dev/null >/dev/null 2>&1"
+
+# It reads what it is asked for (UserParameter) when it starts.
+- name: restart zabbix agent
+  service:
+    name: zabbix-agent2
+    state: restarted

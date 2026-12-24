@@ -61,8 +61,12 @@ all:
       # The Zabbix server's address. With it, the playbook installs Zabbix
       # agent 2 and opens port 10050 to that address alone; without it, none of
       # that happens. Make the host in the Zabbix frontend under this server's
-      # hostname, with the template "Linux by Zabbix agent".
+      # hostname, with the template "Linux by Zabbix agent". On the server
+      # that runs Zabbix itself (the zabbix role) it is 127.0.0.1.
       # zabbix_server: 203.0.113.20
+      # The Zabbix app on phones: the version of Zabbix's licence for it, once
+      # it is read and accepted (README, "The app on phones").
+      # zabbix_mobile_app_eula: "2026-09-29"
 
       # --- How big this machine is (only when it reports it wrong) ------------
       # The number of cores and the amount of memory decide how many PHP

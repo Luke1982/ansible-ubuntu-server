@@ -64,3 +64,9 @@
   service:
     name: opendkim
     state: restarted
+
+# It reads what it is asked for (UserParameter) when it starts.
+- name: restart zabbix agent
+  service:
+    name: zabbix-agent2
+    state: restarted

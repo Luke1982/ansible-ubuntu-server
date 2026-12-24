@@ -1,0 +1,38 @@
+---
+# A MariaDB user for the Zabbix agent, for Zabbix's template "MySQL by Zabbix agent 2", which the zabbix role
+# links to the host with {$MYSQL.DSN} set to the session below. It sees MariaDB's own figures and no data. Its
+# password is made on the server the first time and kept there; the agent reads it from its plugin's settings.
+
+- name: Make a password for the Zabbix agent's MariaDB user, the first time
+  shell: "umask 077 && openssl rand -hex 24 > {{ db_zabbix_password_file }}"
+  args:
+    creates: "{{ db_zabbix_password_file }}"
+
+- name: Read that password
+  slurp:
+    src: "{{ db_zabbix_password_file }}"
+  register: db_zabbix_password_read
+  no_log: true
+
+- name: Create the Zabbix agent's MariaDB user
+  mysql_user:
+    host: localhost
+    name: "{{ db_zabbix_user }}"
+    password: "{{ db_zabbix_password_read.content | b64decode | trim }}"
+    priv: "*.*:PROCESS,REPLICATION CLIENT,SLAVE MONITOR,SHOW DATABASES,SHOW VIEW"
+    login_unix_socket: /run/mysqld/mysqld.sock
+  no_log: true
+
+- name: Tell the Zabbix agent how to log in to MariaDB
+  copy:
+    dest: /etc/zabbix/zabbix_agent2.d/plugins.d/mysql-ansible.conf
+    mode: 0640
+    owner: root
+    group: zabbix
+    content: |
+      # Written by Ansible (roles/db/tasks/setup-zabbix.yml): the session {$MYSQL.DSN} names on the Zabbix host.
+      Plugins.Mysql.Sessions.ansible.Uri=unix:/run/mysqld/mysqld.sock
+      Plugins.Mysql.Sessions.ansible.User={{ db_zabbix_user }}
+      Plugins.Mysql.Sessions.ansible.Password={{ db_zabbix_password_read.content | b64decode | trim }}
+  no_log: true
+  notify: restart zabbix agent
