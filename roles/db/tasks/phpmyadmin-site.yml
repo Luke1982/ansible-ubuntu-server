@@ -20,8 +20,9 @@
   template:
     src: phpmyadmin-vhconf.conf.j2
     dest: "{{ ols_root }}/conf/vhosts/{{ phpmyadmin_host }}/vhconf.conf"
-    owner: lsadm
-    mode: 0644
+    owner: lsadm  # as OpenLiteSpeed sets it when it starts: see ols_config_user in the web role
+    group: nogroup
+    mode: 0640
   vars:
     phpmyadmin_certificate_live: "{{ letsencrypt_dir + '/live/' + phpmyadmin_host if phpmyadmin_live.stat.exists else '' }}"
   notify: restart openlitespeed

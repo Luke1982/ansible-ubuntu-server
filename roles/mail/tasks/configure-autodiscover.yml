@@ -26,8 +26,9 @@
   template:
     src: openlitespeed-autodiscover.conf.j2
     dest: "{{ ols_root }}/conf/templates/{{ item.name }}.conf"
-    owner: lsadm  # like everything in OpenLiteSpeed's conf directory
-    mode: 0644
+    owner: lsadm  # as OpenLiteSpeed sets it when it starts: see ols_config_user in the web role
+    group: nogroup
+    mode: 0640
   loop:
     - name: mailautodiscover
       https: true

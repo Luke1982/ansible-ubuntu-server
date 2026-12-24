@@ -6,7 +6,7 @@
     path: "{{ ols_root }}/conf/templates"
     state: directory
     owner: "{{ ols_config_user }}"
-    group: "{{ ols_config_user }}"
+    group: "{{ ols_config_group }}"
     mode: 0750
 
 # A template written by hand before is kept next to the new one, so the settings it had can be compared.
@@ -21,7 +21,7 @@
     dest: "{{ ols_root }}/{{ web_template_file }}.before-ansible"
     remote_src: yes
     owner: "{{ ols_config_user }}"
-    group: "{{ ols_config_user }}"
+    group: "{{ ols_config_group }}"
     mode: 0640
     force: no
   when: webhosting_template.stat.exists
@@ -31,6 +31,6 @@
     src: webhosting.conf.j2
     dest: "{{ ols_root }}/{{ web_template_file }}"
     owner: "{{ ols_config_user }}"
-    group: "{{ ols_config_user }}"
+    group: "{{ ols_config_group }}"
     mode: 0640
   notify: restart openlitespeed

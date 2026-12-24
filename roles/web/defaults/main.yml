@@ -82,8 +82,11 @@ web_log_level: DEBUG
 web_ols_user: nobody
 # OpenLiteSpeed itself
 ols_root: /usr/local/lsws
-# Owns OpenLiteSpeed's config directory, and WebAdmin runs as it.
+# Owns OpenLiteSpeed's config directory, and WebAdmin runs as it. OpenLiteSpeed gives what is in that directory this
+# user and group, with mode 0640 (0750 for a directory), every time it starts: a file written otherwise would be
+# changed back, and written again on the next run, restarting it each time.
 ols_config_user: lsadm
+ols_config_group: nogroup
 # The template in httpd_config.conf that every domainctl site is a member of.
 web_template: webhosting
 web_template_file: conf/templates/webhosting.conf

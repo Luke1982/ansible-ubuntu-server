@@ -19,8 +19,9 @@
   template:
     src: zabbix-vhconf.conf.j2
     dest: "{{ ols_root }}/conf/vhosts/{{ zabbix_host }}/vhconf.conf"
-    owner: lsadm
-    mode: 0644
+    owner: lsadm  # as OpenLiteSpeed sets it when it starts: see ols_config_user in the web role
+    group: nogroup
+    mode: 0640
   vars:
     zabbix_certificate_live: "{{ letsencrypt_dir + '/live/' + zabbix_host if zabbix_live.stat.exists else '' }}"
   notify: the zabbix site changed
